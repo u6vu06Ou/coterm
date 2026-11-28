@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { TerminalTranscript, TerminalTranscriptMessage } from "@shared/types";
 import { TerminalSessionFileResolver, type ResolvedSessionFile, type SessionProvider } from "./session-file-resolver";
 import { IncrementalTranscriptCache, TranscriptParserRegistry } from "./transcript-parser-registry";
+import { reconcileClaudeAskUserQuestions } from "./claude-transcript-parser";
 
 export interface TerminalTranscriptQuery {
   terminalId: string;
@@ -80,7 +81,7 @@ export class TerminalTranscriptService {
       // reader doesn't show every bubble twice.
       const messages = provider === "codex"
         ? raw.filter((msg, i) => i === 0 || msg.role !== raw[i - 1]!.role || msg.text !== raw[i - 1]!.text)
-        : raw;
+        : reconcileClaudeAskUserQuestions(raw);
       return { ...base, status: messages.length ? "ready" : "empty", sessionBinding: resolved.binding, messages };
     } catch {
       return { ...base, status: "error", sessionBinding: resolved.binding, reasonCode: "transcript_read_failed" };

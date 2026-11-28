@@ -1,4 +1,5 @@
 import type { TerminalTranscriptMessage } from "@shared/types";
+import type { MobilePastedInput } from "../mobile/mobile-input-controller";
 
 // The reader has exactly one view: the reflowed conversation (agent
 // summaries/answers + each user turn). The old 對話/原始輸出 toggle and the
@@ -93,10 +94,12 @@ export function keepFinalTurnOutputs(messages: TerminalTranscriptMessage[]): Ter
     // Claude: background notifications and teammate messages are dropped as
     // injected user text, so several real turns can land in one assistant
     // run. Keep every reply that ended a turn, plus the run's last message
-    // (a turn still in progress), instead of only the last one.
-    if (pick.kind !== "turn_summary") {
-      for (let j = i; j < end; j++) {
-        if (messages[j]?.endsTurn) out.push(messages[j]!);
+    // (a turn still in progress), instead of only the last one. Question cards
+    // are also structural turns: never collapse one into the following reply.
+    for (let j = i; j < end; j++) {
+      const candidate = messages[j]!;
+      if (candidate.kind === "ask_user_question" || (pick.kind !== "turn_summary" && candidate.endsTurn)) {
+        out.push(candidate);
       }
     }
     out.push(pick);
@@ -110,6 +113,7 @@ export function keepFinalTurnOutputs(messages: TerminalTranscriptMessage[]): Ter
 // places so copied text always matches what the UI shows. "turn_summary"
 // wins over the role label (Codex marks the turn's final answer with it).
 export function readerMessageLabel(message: TerminalTranscriptMessage): string {
+  if (message.kind === "ask_user_question") return "Agent · 提問";
   if (message.kind === "turn_summary") return "回合摘要";
   return message.role === "user" ? "你" : message.role === "system" ? "系統" : message.provider === "codex" ? "Codex" : "Agent";
 }
@@ -120,6 +124,44 @@ export function buildCopyAllText(messages: TerminalTranscriptMessage[]): string 
   return messages
     .map((message) => `${readerMessageLabel(message)}:\n${message.text}`)
     .join("\n\n");
+}
+
+/**
+ * Whether the local paste/Enter bubble has a matching transcript record yet.
+ * `baselineMessageCount` is captured in the overlay when Enter is pressed;
+ * positions after it are authoritative because phone and PC clocks can differ.
+ */
+export function readerPendingEchoSettled(
+  pasted: MobilePastedInput,
+  messages: TerminalTranscriptMessage[],
+  baselineMessageCount?: number,
+): boolean {
+  if (!pasted.entered) return false;
+  const text = pasted.text.trim();
+  for (const [index, message] of messages.entries()) {
+    // An Other answer updates a pre-existing question card in place, so this
+    // content match intentionally works before the baseline and with any
+    // timestamp (including none).
+    if (message.kind === "ask_user_question" && text && message.askUserQuestion?.answers) {
+      if (Object.values(message.askUserQuestion.answers).some((answer) => answer.includes(text))) return true;
+    }
+
+    if (baselineMessageCount !== undefined) {
+      if (index < baselineMessageCount) continue;
+      if (message.role === "user" && message.text.trim() === text) return true;
+      if (message.role === "assistant") return true;
+      continue;
+    }
+
+    // Compatibility before the overlay captures its baseline. Once a baseline
+    // exists, cross-device timestamps are never used to decide settlement.
+    if (message.role === "user" && message.text.trim() === text) return true;
+    const timestamp = message.timestamp === null ? Number.NaN : Date.parse(message.timestamp);
+    if (pasted.enteredAt !== undefined && Number.isFinite(timestamp) && timestamp >= pasted.enteredAt) {
+      if (message.role === "assistant") return true;
+    }
+  }
+  return false;
 }
 
 class TerminalReaderController {

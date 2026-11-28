@@ -8159,6 +8159,20 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
 .terminal-reader-message-text { margin: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
 .terminal-reader-message-text p:first-child { margin-top: 0; }
 .terminal-reader-message-text p:last-child { margin-bottom: 0; }
+.terminal-reader-question-card { display: grid; gap: 12px; }
+.terminal-reader-question-card[data-answered="false"] { border: 1px solid var(--dock-attention-border, #f0883e); border-radius: 6px; padding: 10px; }
+.terminal-reader-question-status { margin: 0; color: var(--dock-attention-border, #f0883e); font-size: 0.82em; font-weight: 800; }
+.terminal-reader-question-card[data-answered="true"] .terminal-reader-question-status { color: #43d17a; }
+.terminal-reader-question { display: grid; gap: 6px; }
+.terminal-reader-question + .terminal-reader-question { border-top: 1px solid var(--wt-border, rgba(255, 255, 255, 0.14)); padding-top: 10px; }
+.terminal-reader-question-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.85em; }
+.terminal-reader-question-header span { color: var(--text-soft, #9a9a9a); font-size: 0.85em; }
+.terminal-reader-question-prompt { margin: 0; font-weight: 650; white-space: pre-wrap; }
+.terminal-reader-question-options { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.terminal-reader-question-options li { display: grid; gap: 2px; padding: 6px 8px; border-radius: 4px; background: color-mix(in srgb, var(--accent, #4f8cff) 8%, transparent); }
+.terminal-reader-question-option-label { font-weight: 650; }
+.terminal-reader-question-option-description { color: var(--text-soft, #9a9a9a); font-size: 0.88em; white-space: pre-wrap; }
+.terminal-reader-question-answer { margin: 0; padding: 7px 8px; border-left: 3px solid #43d17a; background: color-mix(in srgb, #43d17a 8%, transparent); font-weight: 650; white-space: pre-wrap; }
 .terminal-reader-empty,
 .terminal-reader-status { margin: 0; padding: 20px 8px; color: var(--text-soft, #9a9a9a); text-align: center; }
 

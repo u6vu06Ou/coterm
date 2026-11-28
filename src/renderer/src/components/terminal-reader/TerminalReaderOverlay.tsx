@@ -9,7 +9,7 @@ import { buildSearchCorpus, clampActiveHit, collectMatchOffsets, collectNodeMatc
 import { activeTurnTick, layoutTurnTicks, ticksEqual, TURN_RAIL_MIN_GAP, TURN_RAIL_MIN_HIT_PX } from "./terminal-reader-turns";
 import type { TurnTick, TurnTickInput } from "./terminal-reader-turns";
 import { ConversationReader } from "./ConversationReader";
-import { buildCopyAllText, keepFinalTurnOutputs, pinchReaderFontSize, terminalReaderController } from "./terminal-reader-state";
+import { buildCopyAllText, keepFinalTurnOutputs, pinchReaderFontSize, readerPendingEchoSettled, terminalReaderController } from "./terminal-reader-state";
 import { captureReaderViewportAnchor, restoreReaderViewportScrollTop, type ReaderViewportAnchor } from "./terminal-reader-viewport";
 import { mergeTranscriptMessages } from "./terminal-reader-merge";
 import { copyTextToClipboard } from "./clipboard";
@@ -104,7 +104,23 @@ export function TerminalReaderOverlay({
   const readerComposerOpen = isPhone && reader.open && active;
   const composerDraft = composerSnapshot.draftsByTerminal[terminalId] ?? "";
   const pasted = composerSnapshot.pastedByTerminal[terminalId];
+  const pastedEntered = pasted?.entered === true;
+  const pastedEnteredAt = pasted?.enteredAt;
   const composerError = composerSnapshot.error;
+  const transcriptForBaselineRef = useRef<TerminalTranscriptMessage[]>(messages);
+  const [pendingEchoBaseline, setPendingEchoBaseline] = useState<number | null>(null);
+
+  // Snapshot transcript position at Enter, not a wall clock shared with the
+  // phone. The ref preserves the latest commit for the flip effect without
+  // making every later transcript append reset the baseline.
+  useEffect(() => {
+    transcriptForBaselineRef.current = messages;
+  }, [messages]);
+  useEffect(() => {
+    queueMicrotask(() => setPendingEchoBaseline(
+      pastedEntered ? transcriptForBaselineRef.current.length : null,
+    ));
+  }, [pastedEntered, pastedEnteredAt, terminalId]);
 
   // Reader focus ownership: identical reclaim/rebind machinery as the floating
   // composer, except focusOnOpen=false — opening reading mode must NOT pop the
@@ -808,7 +824,7 @@ export function TerminalReaderOverlay({
             <p className="terminal-reader-status" role="status">{statusText ?? "Reader 狀態未知。"}</p>
           </div>
         )}
-        {isPhone && pasted && !(pasted.entered && (shownMessages ?? []).some((message) => message.role === "user" && message.text.trim() === pasted.text.trim())) && (
+        {isPhone && pasted && !readerPendingEchoSettled(pasted, messages, pendingEchoBaseline ?? messages.length) && (
           <article className="terminal-reader-message terminal-reader-user terminal-reader-local-input">
             <div className="terminal-reader-message-label" role="status">{pasted.entered ? "你 · 已按 ENTER，等待紀錄" : "你 · 已貼入，尚未送出"}</div>
             <p className="terminal-reader-message-text">{pasted.text}</p>

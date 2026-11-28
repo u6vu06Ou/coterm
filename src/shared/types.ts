@@ -372,15 +372,29 @@ export type ReadAloudResponse = {
   error?: string;
 };
 
+export type TerminalAskUserQuestion = {
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  options: Array<{ label: string; description: string }>;
+};
+export type TerminalAskUserQuestionCard = {
+  toolUseId: string;
+  questions: TerminalAskUserQuestion[];
+  /** null while Claude is still waiting; keyed by the original question text once answered. */
+  answers: Record<string, string> | null;
+};
 export type TerminalTranscriptMessage = {
   /** Optional for backward-compatible handoff fixtures; service responses always set it. */
   id?: string;
   role: "user" | "assistant" | "system";
-  kind?: "message" | "turn_summary" | "notice";
+  kind?: "message" | "turn_summary" | "notice" | "ask_user_question";
   text: string;
   timestamp: string | null;
   provider?: TranscriptProvider;
   model?: string | null;
+  /** Claude AskUserQuestion tool cards retain their structured content for the reader. */
+  askUserQuestion?: TerminalAskUserQuestionCard;
   /**
    * Claude only: true when this assistant record ended its turn
    * (stop_reason "end_turn"). The final-only reader keeps every such reply,

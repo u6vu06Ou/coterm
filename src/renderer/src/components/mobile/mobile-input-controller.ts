@@ -17,11 +17,18 @@ export type MobileComposerState =
       generation: number;
     };
 
+export interface MobilePastedInput {
+  text: string;
+  entered: boolean;
+  /** Local Enter time, used to distinguish new transcript records from old replies. */
+  enteredAt?: number;
+}
+
 export interface MobileComposerSnapshot {
   state: MobileComposerState;
   draftsByTerminal: Readonly<Record<string, string>>;
   sendWithEnterByTerminal: Readonly<Record<string, boolean>>;
-  pastedByTerminal: Readonly<Record<string, { text: string; entered: boolean }>>;
+  pastedByTerminal: Readonly<Record<string, MobilePastedInput>>;
   error: string | null;
 }
 
@@ -147,7 +154,7 @@ export class MobileInputController {
 
   markEntered(terminalId: string): void {
     const pasted = this.snapshot.pastedByTerminal[terminalId];
-    if (pasted) this.setSnapshot({ pastedByTerminal: { ...this.snapshot.pastedByTerminal, [terminalId]: { ...pasted, entered: true } } });
+    if (pasted) this.setSnapshot({ pastedByTerminal: { ...this.snapshot.pastedByTerminal, [terminalId]: { ...pasted, entered: true, enteredAt: Date.now() } } });
   }
 
   recordPasted(terminalId: string, text: string): void {
