@@ -1,5 +1,4 @@
 import type { Terminal } from "@xterm/xterm";
-import { withTerminalInputSafetyReset } from "./terminal-input-safety";
 
 interface ReplayBoundaryState {
   callbacks: Map<string, () => void>;
@@ -41,6 +40,6 @@ export function replaceTerminalBuffer(terminal: Terminal, data: string, onBounda
     state.nextId += 1;
     const boundary = `${BOUNDARY_PREFIX}${state.nextId}`;
     state.callbacks.set(boundary, onBoundary);
-    terminal.write(withTerminalInputSafetyReset(`\x1b]633;${boundary}\x07\x1bc${data}`), resolve);
+    terminal.write(`\x1b]633;${boundary}\x07\x1bc${data}`, resolve);
   });
 }

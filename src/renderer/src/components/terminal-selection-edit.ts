@@ -45,6 +45,8 @@ export interface SelectionCellLike {
   chars: string;
   /** IBufferCell.getWidth(): 0 = invisible tail of a wide char, 1 normal, 2 wide lead. */
   width: number;
+  /** Optional: IBufferCell.isInverse() !== 0 (software-rendered TUI caret). */
+  inverse?: boolean;
 }
 
 export interface SelectionEditRow {
@@ -144,24 +146,209 @@ export interface SelectionEditTerminalLike {
     cursorX: number;
     cursorY: number;
     baseY: number;
+    viewportY?: number;
     type: string; // "normal" | "alternate"
   };
+  /** Viewport row count; enables TUI input-box caret resolution when the hardware cursor is parked. */
+  rows?: number;
   /** All cells of one absolute buffer row; null when the row vanished mid-read. */
   readRowCells(row: number): SelectionCellLike[] | null;
   isRowWrapped(row: number): boolean;
+}
+
+const TUI_RULE_ROW = /^[╭┌]?[─━═-]{8,}/u;
+const TUI_STATUS_ROW = /^\s*[⏵●○✻↓⎿]/u;
+const TUI_CARET_GLYPHS = new Set(["▌", "▏"]);
+
+function cellsToTrimmedText(cells: readonly SelectionCellLike[]): string {
+  let text = "";
+  for (const cell of cells) {
+    if (cell.width === 0) continue;
+    text += cell.chars.length > 0 ? cell.chars : " ";
+  }
+  return text.replace(/[ \t\u00a0]+$/u, "");
+}
+
+/**
+ * Column immediately past a TUI prompt prefix (`❯ `, `› `, `> `, with optional
+ * single leading space and ASCII or NBSP separator), or null if the row does
+ * not begin with one.
+ */
+function promptPrefixColumns(cells: readonly SelectionCellLike[]): number | null {
+  let col = 0;
+  let idx = 0;
+  if (
+    idx < cells.length &&
+    cells[idx]!.width > 0 &&
+    (cells[idx]!.chars === "" || cells[idx]!.chars === " " || cells[idx]!.chars === "\u00a0")
+  ) {
+    col += cells[idx]!.width;
+    idx += 1;
+  }
+  if (idx >= cells.length) return null;
+  const glyph = cells[idx]!;
+  if (glyph.width === 0 || (glyph.chars !== "❯" && glyph.chars !== "›" && glyph.chars !== ">")) {
+    return null;
+  }
+  col += glyph.width;
+  idx += glyph.width === 2 ? 2 : 1;
+  if (idx >= cells.length) return col + 1;
+  const after = cells[idx]!;
+  if (after.width > 0 && (after.chars === "" || after.chars === " " || after.chars === "\u00a0")) {
+    return col + after.width;
+  }
+  return null;
+}
+
+/**
+ * Resolve the live editing caret in absolute buffer coordinates.
+ *
+ * Fullscreen agent TUIs (Claude Code v2.1.x in the alternate screen, and some
+ * inline Ink frames) hide the terminal's hardware cursor (?25l) and park it at
+ * the bottom corner or status bar while drawing their own caret inside the
+ * `❯ ` input box. When that happens, using the raw hardware cursor makes
+ * planSelectionEdit think the input box is outside the cursor's row and refuse
+ * every delete/replace. Prefer a unique single-cell inverse caret inside the
+ * live input box; if absent (e.g. light theme stripping SGR 7) and the hardware
+ * cursor is parked outside the box, fall back to the end of the input box.
+ */
+function resolveEffectiveCursor(
+  terminal: SelectionEditTerminalLike,
+  readRow: (row: number) => SelectionCellLike[] | null,
+): SelectionCellPoint {
+  const buf = terminal.buffer;
+  const hwCursor: SelectionCellPoint = { x: buf.cursorX, y: buf.baseY + buf.cursorY };
+  const altScreen = buf.type === "alternate";
+  const viewportTop = buf.viewportY ?? buf.baseY;
+  if (!altScreen && (terminal.rows === undefined || viewportTop !== buf.baseY)) {
+    return hwCursor;
+  }
+  const viewportRows = terminal.rows ?? Math.max(0, buf.length - viewportTop);
+  if (viewportRows <= 0) return hwCursor;
+  const viewportBottom = Math.min(buf.length - 1, viewportTop + viewportRows - 1);
+
+  for (let row = viewportBottom; row >= viewportTop; row -= 1) {
+    const cells = readRow(row);
+    if (!cells) continue;
+    const prefixCols = promptPrefixColumns(cells);
+    if (prefixCols === null) continue;
+
+    const aboveCells = row > viewportTop ? readRow(row - 1) : null;
+    const hasTopRule = aboveCells !== null && TUI_RULE_ROW.test(cellsToTrimmedText(aboveCells).trim());
+
+    let last = row;
+    while (last + 1 <= viewportBottom) {
+      const nextCells = readRow(last + 1);
+      if (!nextCells) break;
+      const nextText = cellsToTrimmedText(nextCells);
+      if (nextText.trim().length === 0) break;
+      if (TUI_RULE_ROW.test(nextText.trim())) break;
+      if (TUI_STATUS_ROW.test(nextText)) break;
+      const prevCells = readRow(last);
+      const hardWrapped = prevCells !== null && rowHardWrapsInto(prevCells, nextCells, prevCells.length);
+      if (terminal.isRowWrapped(last + 1) || /^ {2,}\S/.test(nextText) || hardWrapped) {
+        last += 1;
+        continue;
+      }
+      break;
+    }
+
+    const belowCells = last + 1 <= viewportBottom ? readRow(last + 1) : null;
+    const hasBottomRule = belowCells !== null && TUI_RULE_ROW.test(cellsToTrimmedText(belowCells).trim());
+
+    let inverseCaret: SelectionCellPoint | null = null;
+    let inverseCount = 0;
+    for (let y = row; y <= last; y += 1) {
+      const rowCells = readRow(y);
+      if (!rowCells) continue;
+      let col = 0;
+      const minCol = y === row ? prefixCols : 0;
+      for (const cell of rowCells) {
+        if (cell.width === 0) continue;
+        if (col >= minCol && cell.inverse) {
+          inverseCount += 1;
+          if (inverseCount === 1) inverseCaret = { x: col, y };
+        }
+        col += cell.width;
+      }
+    }
+    if (inverseCount !== 1) inverseCaret = null;
+
+    const confirmedBox = altScreen
+      ? hasTopRule || inverseCaret !== null || hasBottomRule
+      : hasTopRule && (hasBottomRule || inverseCaret !== null);
+    if (!confirmedBox) continue;
+
+    const hwInsideBox =
+      hwCursor.y >= row && hwCursor.y <= last && (hwCursor.y > row || hwCursor.x >= prefixCols);
+    let hwParked = false;
+    if (!hwInsideBox) {
+      if (altScreen) {
+        hwParked = true;
+      } else if (hwCursor.y > last && hwCursor.y - last <= 4) {
+        const hwRowCells = readRow(hwCursor.y);
+        const hwText = hwRowCells ? cellsToTrimmedText(hwRowCells) : "";
+        hwParked =
+          hwText.trim().length === 0 ||
+          TUI_RULE_ROW.test(hwText.trim()) ||
+          TUI_STATUS_ROW.test(hwText) ||
+          /^ {2,}/.test(hwText);
+      }
+    }
+
+    if (inverseCaret !== null && (hwParked || altScreen)) {
+      return inverseCaret;
+    }
+    if (hwParked) {
+      const lastCells = readRow(last) ?? [];
+      let endCol = 0;
+      let caretGlyphCol: number | null = null;
+      let col = 0;
+      for (const cell of lastCells) {
+        if (cell.width === 0) continue;
+        const ch = cell.chars;
+        if (ch !== "" && ch !== " " && ch !== "\u00a0") {
+          if (TUI_CARET_GLYPHS.has(ch) && (last > row || col >= prefixCols)) {
+            caretGlyphCol = col;
+          } else {
+            endCol = col + cell.width;
+            caretGlyphCol = null;
+          }
+        }
+        col += cell.width;
+      }
+      if (caretGlyphCol !== null) return { x: caretGlyphCol, y: last };
+      if (last === row && endCol <= prefixCols) return { x: prefixCols, y: row };
+      return { x: endCol, y: last };
+    }
+    return hwCursor;
+  }
+
+  return hwCursor;
 }
 
 export function buildSelectionEditInput(terminal: SelectionEditTerminalLike): SelectionEditInput | null {
   const pos = terminal.getSelectionPosition();
   if (!pos || !terminal.hasSelection()) return null;
   const buf = terminal.buffer;
-  // getSelectionPosition() is absolute; cursorY is viewport-relative, so the
-  // live cursor lands at baseY + cursorY in the same space.
-  const cursor = { x: buf.cursorX, y: buf.baseY + buf.cursorY };
   const selTop = Math.min(pos.start.y, pos.end.y);
   const selBottom = Math.max(pos.start.y, pos.end.y);
-  // Cheap pre-check before any cell allocation: a selection entirely far away
-  // from the cursor (scrollback) is refused by the planner anyway.
+  // Final-length pre-check before any cell allocation (including TUI caret
+  // probing): a huge multi-hundred-row selection can never be edited.
+  if (selBottom - selTop + 1 > MAX_SELECTION_EDIT_WINDOW_ROWS) return null;
+  const rowCache = new Map<number, SelectionCellLike[] | null>();
+  const readRow = (row: number): SelectionCellLike[] | null => {
+    if (rowCache.has(row)) return rowCache.get(row) ?? null;
+    const cells = terminal.readRowCells(row);
+    rowCache.set(row, cells);
+    return cells;
+  };
+  // getSelectionPosition() is absolute; cursorY is viewport-relative, so the
+  // live cursor lands at baseY + cursorY in the same space (or at the TUI's
+  // own input-box caret when a fullscreen TUI parks the hardware cursor).
+  const cursor = resolveEffectiveCursor(terminal, readRow);
+  // Cheap pre-check before window cell allocation: a selection entirely far
+  // away from the cursor (scrollback) is refused by the planner anyway.
   if (selBottom < cursor.y - MAX_SELECTION_EDIT_WINDOW_ROWS || selTop > cursor.y + MAX_SELECTION_EDIT_WINDOW_ROWS) return null;
   const range = resolveSelectionEditWindow({
     bufferLength: buf.length,
@@ -173,7 +360,7 @@ export function buildSelectionEditInput(terminal: SelectionEditTerminalLike): Se
   if (!range) return null;
   const rows: SelectionEditRow[] = [];
   for (let y = range.top; y <= range.bottom; y += 1) {
-    const cells = terminal.readRowCells(y);
+    const cells = readRow(y);
     if (!cells) return null;
     rows.push({ cells, isWrapped: terminal.isRowWrapped(y) });
   }
@@ -219,8 +406,16 @@ interface FlatChar {
  * group's last row (line padding). Everything else counts as one character
  * per entry — the same counting a readline-style CLI cursor uses.
  */
-function flattenGroup(rows: readonly SelectionEditRow[], gStart: number, gEnd: number): FlatChar[] {
+function flattenGroup(
+  rows: readonly SelectionEditRow[],
+  gStart: number,
+  gEnd: number,
+  cursorX: number,
+  cy: number,
+  altScreen: boolean,
+): FlatChar[] {
   const flat: FlatChar[] = [];
+  const hangingIndent = altScreen ? promptPrefixColumns(rows[gStart]!.cells) : null;
   for (let i = gStart; i <= gEnd; i += 1) {
     const row = rows[i]!;
     const entries: FlatChar[] = [];
@@ -230,6 +425,20 @@ function flattenGroup(rows: readonly SelectionEditRow[], gStart: number, gEnd: n
       const blank = cell.chars.length === 0;
       entries.push({ ch: blank ? " " : cell.chars, width: cell.width, blank, col, row: i });
       col += cell.width;
+    }
+    if (
+      altScreen &&
+      i > gStart &&
+      !row.isWrapped &&
+      hangingIndent !== null &&
+      hangingIndent > 0 &&
+      entries.length > hangingIndent &&
+      entries.slice(0, hangingIndent).every((e) => e.blank || e.ch === " " || e.ch === "\u00a0") &&
+      !entries[hangingIndent]!.blank &&
+      entries[hangingIndent]!.ch !== " " &&
+      entries[hangingIndent]!.ch !== "\u00a0"
+    ) {
+      entries.splice(0, hangingIndent);
     }
     const next = rows[i + 1];
     if (i < gEnd) {
@@ -245,8 +454,30 @@ function flattenGroup(rows: readonly SelectionEditRow[], gStart: number, gEnd: n
         entries.pop();
       }
     } else {
-      // Last row of the group: every trailing blank is right-side padding.
-      while (entries.length > 0 && entries[entries.length - 1]!.blank) entries.pop();
+      // Last row of the group: every trailing untouched blank is right-side
+      // padding. Fullscreen TUIs (Claude Code / Ink) also pad rows to the pane
+      // width with literal space cells; trim trailing spaces at or past the
+      // caret (and any standalone block-caret glyph at the caret) so dragging
+      // past the end of typed text does not invent characters.
+      const lastEntry = entries[entries.length - 1];
+      const fullWidthSpacePad =
+        !altScreen &&
+        lastEntry !== undefined &&
+        !lastEntry.blank &&
+        (lastEntry.ch === " " || lastEntry.ch === "\u00a0") &&
+        entries.length >= 2 &&
+        entries[entries.length - 2]!.ch === " ";
+      while (entries.length > 0) {
+        const tail = entries[entries.length - 1]!;
+        const atOrPastCaret = tail.row > cy || (tail.row === cy && tail.col >= cursorX);
+        const isPaintedSpace =
+          (altScreen || fullWidthSpacePad) &&
+          (tail.ch === " " || tail.ch === "\u00a0") &&
+          atOrPastCaret;
+        const isCaretGlyph = altScreen && TUI_CARET_GLYPHS.has(tail.ch) && tail.row === cy && tail.col === cursorX;
+        if (!tail.blank && !isPaintedSpace && !isCaretGlyph) break;
+        entries.pop();
+      }
     }
     flat.push(...entries);
   }
@@ -327,7 +558,7 @@ export function planSelectionEdit(input: SelectionEditInput, key: SelectionEditK
 
   if (selStartRow < gStart || selEndRow > gEnd) return null;
 
-  const flat = flattenGroup(rows, gStart, gEnd);
+  const flat = flattenGroup(rows, gStart, gEnd, cursor.x, cy, input.altScreen);
   const selStart = charOffset(flat, selStartRow, selection.start.x);
   const selEnd = charOffset(flat, selEndRow, selection.end.x);
   const cur = charOffset(flat, cy, cursor.x);

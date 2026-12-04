@@ -447,28 +447,103 @@ fn osc_state_activity_real_pty_prompt_marker_releases_shell_ready_queue() {
 }
 
 #[test]
+fn active_alt_screen_tui_keeps_mouse_modes_across_snapshots_and_ps_text() {
+    let (manager, receiver, directory) = manager(Duration::from_secs(10));
+    let info = create(&manager, &directory, true);
+    drain(&receiver);
+    // Claude Code enters alt screen and enables mouse, focus, and paste modes.
+    ingest(
+        &manager,
+        &info.id,
+        "\u{1b}[?1049h\u{1b}[?1002h\u{1b}[?1006h\u{1b}[?1004h\u{1b}[?2004hClaude frame",
+    );
+    // Even if the TUI displays a line mentioning a Windows pwsh prompt, it is
+    // still in the alternate screen and must not have its mouse modes disarmed.
+    ingest(&manager, &info.id, "\r\nPS D:\\repo> ");
+    let events = drain(&receiver);
+    assert!(
+        events.iter().all(|event| !matches!(
+            event,
+            PtyEvent::Output { data, .. } if data.ends_with(SHELL_INPUT_MODES_RESET)
+        )),
+        "active alt-screen TUI must not receive shell input reset: {events:?}"
+    );
+    let snapshot = manager
+        .snapshots("project-state")
+        .into_iter()
+        .find(|snapshot| snapshot.info.id == info.id)
+        .expect("snapshot");
+    assert!(
+        !snapshot.scrollback.ends_with(SHELL_INPUT_MODES_RESET),
+        "snapshot for active TUI must not append shell reset"
+    );
+    let terminal = manager.terminal(&info.id).expect("live terminal");
+    let dec = &terminal.state.lock().expect("state").dec_modes;
+    assert!(dec.is_enabled(1049));
+    assert!(dec.is_enabled(1002));
+    assert!(dec.is_enabled(1006));
+    assert!(dec.is_enabled(1004));
+    assert!(dec.is_enabled(2004));
+}
+
+#[test]
+fn prompt_followed_by_tui_launch_in_same_burst_preserves_tui_modes() {
+    let (manager, receiver, directory) = manager(Duration::from_secs(10));
+    let info = create(&manager, &directory, true);
+    drain(&receiver);
+    ingest(
+        &manager,
+        &info.id,
+        "\u{1b}]133;A\u{7}PS D:\\repo> claude\r\n\u{1b}]133;C\u{7}\u{1b}[?1049h\u{1b}[?1002h\u{1b}[?1006h",
+    );
+    let events = drain(&receiver);
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        PtyEvent::Output { data, .. } if data.ends_with(SHELL_INPUT_MODES_RESET)
+    )));
+    let terminal = manager.terminal(&info.id).expect("live terminal");
+    let dec = &terminal.state.lock().expect("state").dec_modes;
+    assert!(dec.is_enabled(1049));
+    assert!(dec.is_enabled(1002));
+    assert!(dec.is_enabled(1006));
+}
+
+#[test]
 fn real_pty_tui_child_exit_then_prompt_emits_renderer_only_input_reset() {
     let (manager, receiver, directory) = manager(Duration::from_secs(10));
     let info = create(&manager, &directory, false);
     drain(&receiver);
     manager
-        .write(&info.id, "sh -c 'printf \"\\033[?1003h\\033[?1006h\"'\r")
+        .write(
+            &info.id,
+            "sh -c 'printf \"\\033[?1049h\\033[?1003h\\033[?1006h\"'\r",
+        )
         .expect("run TUI child without DEC cleanup");
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let terminal = manager.terminal(&info.id).expect("live terminal");
-        let enabled = terminal
-            .state
-            .lock()
-            .expect("state")
-            .dec_modes
-            .is_enabled(1003);
+        let enabled = {
+            let state = terminal.state.lock().expect("state");
+            state.dec_modes.is_enabled(1049)
+                && state.dec_modes.is_enabled(1003)
+                && state.dec_modes.is_enabled(1006)
+        };
         if enabled {
             break;
         }
         assert!(Instant::now() < deadline, "TUI mouse mode was not observed");
         thread::sleep(Duration::from_millis(10));
     }
+    // While the TUI owns the screen, an authoritative snapshot must preserve
+    // its mouse reporting modes (never strip them with SHELL_INPUT_MODES_RESET).
+    let active_snapshot = manager
+        .snapshots("project-state")
+        .into_iter()
+        .find(|snapshot| snapshot.info.id == info.id)
+        .expect("active TUI snapshot");
+    assert!(!active_snapshot.scrollback.ends_with(SHELL_INPUT_MODES_RESET));
+    assert!(active_snapshot.scrollback.contains("\u{1b}[?1003h"));
+    assert!(active_snapshot.scrollback.contains("\u{1b}[?1006h"));
     drain(&receiver);
     // The child has exited; Coterm's OSC shell integration emits A at the next
     // parent-shell prompt. A real pwsh pane uses the exact same parser path.

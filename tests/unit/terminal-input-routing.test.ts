@@ -154,9 +154,17 @@ describe("terminal input routing — production handlers (#14 retry)", () => {
       replaced.push(char);
       return true;
     };
-    // Consumed: the key never reaches xterm/PTY directly.
-    expect(routeCustomKey(keyEvent({ key: "x" }), probe.actions)).toBe(false);
+    // Consumed: the key never reaches xterm/PTY directly, and preventDefault
+    // stops xterm's follow-up keypress handler from sending a duplicate char.
+    let prevented = 0;
+    expect(
+      routeCustomKey(
+        keyEvent({ key: "x", preventDefault: () => { prevented += 1; } }),
+        probe.actions,
+      ),
+    ).toBe(false);
     expect(replaced).toEqual(["x"]);
+    expect(prevented).toBe(1);
     // Hook declining (no input-line selection) → plain passthrough.
     probe.actions.replaceSelection = () => false;
     expect(routeCustomKey(keyEvent({ key: "x" }), probe.actions)).toBe(true);

@@ -6,6 +6,7 @@
 // running CLI). Both paths run here against the exact production functions
 // (buildSelectionEditInput -> planSelectionEdit) with a fake terminal.
 import { describe, expect, it } from "vitest";
+import xtermHeadless, { type Terminal as XtermTerminal } from "@xterm/headless";
 import {
   buildSelectionEditInput,
   MAX_SELECTION_EDIT_WINDOW_ROWS,
@@ -13,6 +14,49 @@ import {
   type SelectionCellLike,
   type SelectionEditTerminalLike,
 } from "../../src/renderer/src/components/terminal-selection-edit";
+
+const { Terminal: HeadlessTerminal } = xtermHeadless;
+
+function writeAndFlush(term: XtermTerminal, data: string): Promise<void> {
+  return new Promise((resolve) => term.write(data, resolve));
+}
+
+function adaptHeadlessTerminal(
+  term: XtermTerminal,
+  selection: { start: { x: number; y: number }; end: { x: number; y: number } } | null,
+): SelectionEditTerminalLike {
+  const active = term.buffer.active;
+  return {
+    hasSelection: () => selection !== null,
+    getSelectionPosition: () => selection ?? undefined,
+    rows: term.rows,
+    buffer: {
+      length: active.length,
+      cursorX: active.cursorX,
+      cursorY: active.cursorY,
+      baseY: active.baseY,
+      viewportY: active.viewportY,
+      type: active.type,
+    },
+    readRowCells: (row) => {
+      const line = active.getLine(row);
+      if (!line) return null;
+      const scratch = active.getNullCell();
+      const cells: SelectionCellLike[] = [];
+      for (let x = 0; x < line.length; x += 1) {
+        const cell = line.getCell(x, scratch);
+        if (!cell) break;
+        cells.push({
+          chars: cell.getChars(),
+          width: cell.getWidth(),
+          inverse: cell.isInverse() !== 0,
+        });
+      }
+      return cells;
+    },
+    isRowWrapped: (row) => active.getLine(row)?.isWrapped ?? false,
+  };
+}
 
 interface FakeRow { cells: SelectionCellLike[]; isWrapped: boolean }
 
@@ -202,5 +246,158 @@ it("refuses a >MAX-rows selection with the cursor inside it — final length bou
     };
     expect(buildSelectionEditInput(terminal)).toBeNull();
     expect(cellReads).toBe(0);
+  });
+});
+
+describe("selection edit wiring — real headless xterm (Claude Code alt-screen & normal-screen)", () => {
+  const ARROW_RIGHT = "\x1b[C";
+
+  it("plans delete/replace in Claude Code alt-screen input box even when hardware cursor is hidden and parked at bottom-right", async () => {
+    const term = new HeadlessTerminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const rule = "─".repeat(80);
+    // Realistic Claude Code v2.1.x alt-screen frame: mouse tracking on,
+    // hardware cursor hidden (?25l) and parked on the bottom status/corner row,
+    // inverse-video software caret drawn at end of input ("❯ hello world").
+    await writeAndFlush(
+      term,
+      "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l" +
+        "\x1b[1;1H● Assistant transcript line" +
+        `\x1b[19;1H${rule}` +
+        `\x1b[20;1H❯ hello world\x1b[7m \x1b[27m${" ".repeat(66)}` +
+        `\x1b[21;1H${rule}` +
+        "\x1b[22;1H  ⏵⏵ accept edits on (shift+tab to cycle)" +
+        "\x1b[24;80H",
+    );
+    expect(term.buffer.active.type).toBe("alternate");
+    expect(term.buffer.active.cursorY).toBe(23); // parked far below input row 19
+
+    // Select "world" (cols 8..13 on 0-based row 19) and press Backspace.
+    const delEnd = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 8, y: 19 }, end: { x: 13, y: 19 } }),
+    );
+    expect(delEnd).not.toBeNull();
+    expect(planSelectionEdit({ ...delEnd!, cols: term.cols }, "backspace")).toEqual({
+      sequence: BS.repeat(5),
+      deletedChars: 5,
+    });
+
+    // Select "hello" (cols 2..7 on row 19) and replace by typing "hi".
+    const replaceMid = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 2, y: 19 }, end: { x: 7, y: 19 } }),
+    );
+    expect(planSelectionEdit({ ...replaceMid!, cols: term.cols }, { char: "X" })).toEqual({
+      sequence: ARROW_LEFT.repeat(6) + BS.repeat(5) + "X",
+      deletedChars: 5,
+    });
+
+    // Dragging past "world" into TUI-painted right-side space padding does not
+    // invent extra characters or Right arrows.
+    const paddedDrag = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 8, y: 19 }, end: { x: 30, y: 19 } }),
+    );
+    expect(planSelectionEdit({ ...paddedDrag!, cols: term.cols }, "delete")).toEqual({
+      sequence: BS.repeat(5),
+      deletedChars: 5,
+    });
+
+    // Selecting transcript output or status bar stays clear-only (returns null).
+    const transcriptSel = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 2, y: 0 }, end: { x: 11, y: 0 } }),
+    );
+    expect(planSelectionEdit({ ...transcriptSel!, cols: term.cols }, "backspace")).toBeNull();
+    const statusSel = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 2, y: 21 }, end: { x: 15, y: 21 } }),
+    );
+    expect(planSelectionEdit({ ...statusSel!, cols: term.cols }, "backspace")).toBeNull();
+    term.dispose();
+  });
+
+  it("uses mid-line inverse software caret when user moved cursor inside alt-screen input", async () => {
+    const term = new HeadlessTerminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const rule = "─".repeat(80);
+    // Caret moved left onto 'w' (col 8) of "❯ hello world".
+    await writeAndFlush(
+      term,
+      "\x1b[?1049h\x1b[?25l" +
+        `\x1b[19;1H${rule}` +
+        `\x1b[20;1H❯ hello \x1b[7mw\x1b[27morld${" ".repeat(67)}` +
+        `\x1b[21;1H${rule}` +
+        "\x1b[24;1H",
+    );
+    // Select "world" (after caret at col 8): moves Right 5 then erases 5.
+    const afterCaret = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 8, y: 19 }, end: { x: 13, y: 19 } }),
+    );
+    expect(planSelectionEdit({ ...afterCaret!, cols: term.cols }, "backspace")).toEqual({
+      sequence: ARROW_RIGHT.repeat(5) + BS.repeat(5),
+      deletedChars: 5,
+    });
+    // Select "hello" (before caret at col 8): moves Left 1 then erases 5.
+    const beforeCaret = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 2, y: 19 }, end: { x: 7, y: 19 } }),
+    );
+    expect(planSelectionEdit({ ...beforeCaret!, cols: term.cols }, "backspace")).toEqual({
+      sequence: ARROW_LEFT.repeat(1) + BS.repeat(5),
+      deletedChars: 5,
+    });
+    term.dispose();
+  });
+
+  it("works in light theme (no SGR 7 inverse cell) and in normal-screen Claude Code with parked cursor", async () => {
+    const term = new HeadlessTerminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const rule = "─".repeat(80);
+    // Alt screen with SGR 7 stripped (light/sun palette) + NBSP after ❯.
+    await writeAndFlush(
+      term,
+      "\x1b[?1049h\x1b[?25l" +
+        `\x1b[19;1H${rule}` +
+        `\x1b[20;1H❯\u00a0hello world${" ".repeat(67)}` +
+        `\x1b[21;1H${rule}` +
+        "\x1b[24;1H",
+    );
+    const altLight = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 8, y: 19 }, end: { x: 13, y: 19 } }),
+    );
+    expect(planSelectionEdit({ ...altLight!, cols: term.cols }, "backspace")).toEqual({
+      sequence: BS.repeat(5),
+      deletedChars: 5,
+    });
+
+    // Leave alt screen into normal buffer with inline Claude Code box + parked
+    // cursor on the status bar below the closing rule.
+    await writeAndFlush(
+      term,
+      "\x1b[?1049l\x1b[2J\x1b[H" +
+        `${rule}\r\n` +
+        "❯ normal input\r\n" +
+        `${rule}\r\n` +
+        "  ⏵⏵ accept edits on",
+    );
+    expect(term.buffer.active.type).toBe("normal");
+    expect(term.buffer.active.cursorY).toBe(3); // status bar row
+    const normalBox = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 9, y: 1 }, end: { x: 14, y: 1 } }),
+    );
+    expect(planSelectionEdit({ ...normalBox!, cols: term.cols }, "backspace")).toEqual({
+      sequence: BS.repeat(5),
+      deletedChars: 5,
+    });
+
+    // After Claude exits back to pwsh below the old box, the live shell prompt
+    // owns the cursor — selecting the old box refuses, selecting the shell line works.
+    await writeAndFlush(term, "\r\nPS D:\\repo> echo hi");
+    const oldBoxSel = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 9, y: 1 }, end: { x: 14, y: 1 } }),
+    );
+    expect(planSelectionEdit({ ...oldBoxSel!, cols: term.cols }, "backspace")).toBeNull();
+    const shellRow = term.buffer.active.baseY + term.buffer.active.cursorY;
+    const shellSel = buildSelectionEditInput(
+      adaptHeadlessTerminal(term, { start: { x: 17, y: shellRow }, end: { x: 19, y: shellRow } }),
+    );
+    expect(planSelectionEdit({ ...shellSel!, cols: term.cols }, "backspace")).toEqual({
+      sequence: BS.repeat(2),
+      deletedChars: 2,
+    });
+    term.dispose();
   });
 });

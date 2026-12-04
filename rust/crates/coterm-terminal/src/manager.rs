@@ -25,7 +25,7 @@ use crate::agent_detection::engine::{
     DetectedAgent, TrackTerminalInput, profile_family,
 };
 use crate::command_injection::prepare_command_injection;
-use crate::dec_modes::{DecModeTracker, SHELL_INPUT_MODES_RESET};
+use crate::dec_modes::{DecModeTracker, SHELL_INPUT_MODES_RESET, chunk_enables_tui_modes};
 use crate::jev_verifier::{JevQuietVerdict, JevQuietVerifier, JevVerdictResult};
 use crate::osc::{NotificationKind, OscMarker, OscParser};
 use crate::scrollback::ScrollbackBuffer;
@@ -1792,16 +1792,17 @@ fn process_terminal_output(
     // Unlike the state heuristic above, input-mode safety also applies to
     // agent-tagged panes: the pane remains tagged after Claude exits back into
     // its parent pwsh, and that shell still must not inherit mouse reporting.
-    let powershell_prompt = is_powershell_prompt(&stripped);
-    let markers = {
+    // Only disarm when the burst genuinely ends at a shell prompt — never while
+    // an alternate-screen TUI is still active or when a TUI enables its modes
+    // after the prompt inside the same coalesced burst.
+    let (markers, in_alt_screen) = {
         let mut state = terminal.state.lock().expect("PTY state mutex poisoned");
         state.dec_modes.ingest(data);
-        state.osc.parse(data)
+        let markers = state.osc.parse(data);
+        let in_alt_screen = state.dec_modes.is_alt_screen();
+        (markers, in_alt_screen)
     };
-    let shell_prompt = powershell_prompt
-        || markers
-            .iter()
-            .any(|marker| matches!(marker, OscMarker::PromptStart));
+    let shell_prompt = shell_prompt_at_burst_end(data, &markers, &stripped, in_alt_screen);
     for marker in markers {
         apply_osc_marker(terminal_id, terminal, runtime, marker);
     }
@@ -1814,6 +1815,45 @@ fn process_terminal_output(
             .reset_shell_input_modes();
     }
     shell_prompt
+}
+
+fn shell_prompt_at_burst_end(
+    data: &str,
+    markers: &[OscMarker],
+    stripped: &crate::activity::StrippedTerminalOutput,
+    in_alt_screen: bool,
+) -> bool {
+    if let Some(last_prompt) = markers
+        .iter()
+        .rposition(|marker| matches!(marker, OscMarker::PromptStart))
+    {
+        let pre_exec_after = markers[last_prompt + 1..]
+            .iter()
+            .any(|marker| matches!(marker, OscMarker::PreExec));
+        if !pre_exec_after {
+            let tail = data
+                .rfind("\u{1b}]133;A")
+                .into_iter()
+                .chain(data.rfind("\u{1b}]633;A"))
+                .max()
+                .map_or(data, |index| &data[index..]);
+            if !chunk_enables_tui_modes(tail) {
+                return true;
+            }
+        }
+    }
+    if !in_alt_screen && is_powershell_prompt(stripped) {
+        let tail = data
+            .rfind("PS D:")
+            .into_iter()
+            .chain(data.rfind("PS d:"))
+            .max()
+            .map_or(data, |index| &data[index..]);
+        if !chunk_enables_tui_modes(tail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn apply_osc_marker(

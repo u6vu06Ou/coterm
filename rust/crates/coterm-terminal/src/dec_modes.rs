@@ -5,9 +5,11 @@ const OFF_BY_DEFAULT: &[u32] = &[
     1, 9, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1047, 1048, 1049, 2004,
 ];
 const ON_BY_DEFAULT: &[u32] = &[7, 25];
+const ALT_SCREEN_MODES: &[u32] = &[47, 1047, 1049];
+const TUI_MOUSE_AND_FOCUS_MODES: &[u32] = &[1000, 1002, 1003, 1004, 1005, 1006, 1015];
 const SHELL_INPUT_MODES: &[u32] = &[1000, 1002, 1003, 1004, 1005, 1006, 1015, 2004];
 
-/// Renderer-bound reset appended after shell prompts and authoritative replay.
+/// Renderer-bound reset appended strictly at shell prompt boundaries.
 /// These bytes are never written to the PTY; they only disarm xterm's input
 /// protocols after a TUI has returned control to the shell.
 pub const SHELL_INPUT_MODES_RESET: &str = concat!(
@@ -92,6 +94,10 @@ impl DecModeTracker {
         self.modes.get(&mode).copied().unwrap_or(false)
     }
 
+    pub fn is_alt_screen(&self) -> bool {
+        ALT_SCREEN_MODES.iter().any(|mode| self.is_enabled(*mode))
+    }
+
     /// A shell prompt proves that the foreground TUI no longer owns input,
     /// even when that TUI exited without emitting its DEC cleanup sequences.
     pub fn reset_shell_input_modes(&mut self) {
@@ -118,6 +124,20 @@ impl DecModeTracker {
 
 fn is_partial_prefix(tail: &str) -> bool {
     ["\u{1b}", "\u{1b}[", "\u{1b}[?"].contains(&tail)
+}
+
+/// Returns true when `chunk` leaves any TUI mouse/focus or alternate-screen DEC
+/// private mode enabled (used to avoid resetting a TUI that started in the same
+/// coalesced burst after a shell prompt). Excludes bracketed paste (?2004h)
+/// because interactive shells like bash 5.1+ readline emit ?2004h at their own
+/// prompt.
+pub fn chunk_enables_tui_modes(chunk: &str) -> bool {
+    let mut probe = DecModeTracker::default();
+    probe.ingest(chunk);
+    TUI_MOUSE_AND_FOCUS_MODES
+        .iter()
+        .chain(ALT_SCREEN_MODES.iter())
+        .any(|mode| probe.is_enabled(*mode))
 }
 
 pub fn extract_tail(text: &str, max_chars: usize) -> String {

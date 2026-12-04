@@ -21,6 +21,7 @@ export interface RoutedKeyEvent {
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  preventDefault?(): void;
 }
 
 export interface KeyRoutingActions {
@@ -66,6 +67,7 @@ export function routeCustomKey(event: RoutedKeyEvent, actions: KeyRoutingActions
     (event.key === "Backspace" || event.key === "Delete") &&
     actions.clearSelectedInput()
   ) {
+    event.preventDefault?.();
     return false;
   }
   // Printable char over an input-line selection = replace the selection
@@ -81,6 +83,9 @@ export function routeCustomKey(event: RoutedKeyEvent, actions: KeyRoutingActions
     !actions.isComposing() &&
     actions.replaceSelection?.(event.key)
   ) {
+    // Prevent xterm's follow-up keypress handler from emitting a duplicate char
+    // once keydown has already replaced the highlighted range.
+    event.preventDefault?.();
     return false;
   }
   // Ctrl+A: select the visible buffer for copy; xterm's default would send

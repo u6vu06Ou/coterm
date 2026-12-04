@@ -66,7 +66,6 @@ import { clearSharedTextureAtlas, findNewCanvas, releaseWebglCanvas, snapshotCan
 import { findTuiInputCaret, installTypedLineMarker, type TypedLineMarker } from "./terminal-typed-line";
 import { installTerminalTurnRail, type TerminalTurnRailController } from "./terminal-turn-rail";
 import { replaceTerminalBuffer } from "./terminal-replay";
-import { withTerminalInputSafetyReset } from "./terminal-input-safety";
 import { calculateRemoteRows } from "./terminal-remote-rows";
 import { nextRemoteFitCorrectionFontSize, nextRemoteFitFontSize } from "./terminal-remote-fit";
 import { fitTerminalToHost, proposeTerminalGridForHost, readTerminalCellMetrics, scrollTerminalLinesSafely, scrollTerminalToBottomSafely } from "./terminal-fit";
@@ -2283,31 +2282,38 @@ export function XtermPane({
     // resolveSelectionEditWindow) — groups cut by that cap still bail safely.
     const readSelectionEditInput = (): SelectionEditInput | null => {
       // The walk itself lives in terminal-selection-edit.ts so tests drive the
-      // production path end to end (far-away precheck, bounded group window,
-      // row assembly); here we only adapt the live xterm buffer.
+      // production path end to end (far-away precheck, TUI caret resolution,
+      // bounded group window, row assembly); here we only adapt the live xterm buffer.
+      const active = terminal.buffer.active;
       return buildSelectionEditInput({
         hasSelection: () => terminal.hasSelection(),
         getSelectionPosition: () => terminal.getSelectionPosition(),
+        rows: terminal.rows,
         buffer: {
-          length: terminal.buffer.active.length,
-          cursorX: terminal.buffer.active.cursorX,
-          cursorY: terminal.buffer.active.cursorY,
-          baseY: terminal.buffer.active.baseY,
-          type: terminal.buffer.active.type,
+          length: active.length,
+          cursorX: active.cursorX,
+          cursorY: active.cursorY,
+          baseY: active.baseY,
+          viewportY: active.viewportY,
+          type: active.type,
         },
         readRowCells: (row) => {
-          const line = terminal.buffer.active.getLine(row);
+          const line = active.getLine(row);
           if (!line) return null;
-          const scratch = terminal.buffer.active.getNullCell();
+          const scratch = active.getNullCell();
           const cells: SelectionCellLike[] = [];
           for (let x = 0; x < line.length; x += 1) {
             const cell = line.getCell(x, scratch);
             if (!cell) break;
-            cells.push({ chars: cell.getChars(), width: cell.getWidth() });
+            cells.push({
+              chars: cell.getChars(),
+              width: cell.getWidth(),
+              inverse: cell.isInverse() !== 0,
+            });
           }
           return cells;
         },
-        isRowWrapped: (row) => terminal.buffer.active.getLine(row)?.isWrapped ?? false,
+        isRowWrapped: (row) => active.getLine(row)?.isWrapped ?? false,
       });
     };
     const applySelectionEdit = (key: SelectionEditKey): boolean => {
@@ -2820,7 +2826,7 @@ export function XtermPane({
       if (!initialWritten) {
         initialWritten = true;
         if (renderedSnapshot) {
-          terminal.write(withTerminalInputSafetyReset(renderData(renderedSnapshot)), () => {
+          terminal.write(renderData(renderedSnapshot), () => {
             if (!isDesktop) {
               scrollRemoteToBottom();
               settleRemoteHorizontalPan();

@@ -266,6 +266,38 @@ describe("planSelectionEdit — multi-row prompt input", () => {
     );
     expect(plan).toBeNull();
   });
+
+  it("alternate screen: trims TUI-painted trailing space padding past the caret", () => {
+    const painted = mkRow("❯ hello world" + " ".repeat(27));
+    const plan = planSelectionEdit(
+      geom({
+        rows: [painted],
+        cursor: { x: 13, y: 0 },
+        selection: { start: { x: 8, y: 0 }, end: { x: 25, y: 0 } },
+        altScreen: true,
+        cols: 40,
+      }),
+      "backspace",
+    );
+    expect(plan).toEqual({ sequence: BS.repeat(5), deletedChars: 5 });
+  });
+
+  it("alternate screen: skips hanging prompt indent on hard-wrapped continuation rows", () => {
+    const head = mkRow(`❯ ${"a".repeat(17)}`); // 19 cells, cols = 20 -> hard wrap
+    const tail = mkRow("  bcdef" + " ".repeat(13)); // 2-space indent under "❯ "
+    const plan = planSelectionEdit(
+      geom({
+        rows: [head, tail],
+        cursor: { x: 7, y: 1 },
+        selection: { start: { x: 16, y: 0 }, end: { x: 5, y: 1 } },
+        altScreen: true,
+        cols: 20,
+      }),
+      "backspace",
+    );
+    // selected "aaa" (row 0 cols 16-18) + "bcd" (row 1 cols 2-4) = 6 chars; cursor at col 7 -> 2 Lefts.
+    expect(plan).toEqual({ sequence: L.repeat(2) + BS.repeat(6), deletedChars: 6 });
+  });
 });
 
 describe("planSelectionEdit — refuses unsafe translations (caller falls back)", () => {
