@@ -1,4 +1,5 @@
 import type { AiTerminalApi } from "@shared/ipc";
+import { createUnsupportedRemoteApi } from "@shared/remote";
 import { appSettingsPatchSchema } from "@shared/schema";
 import { mergeAppSettingsPatch } from "@shared/settings-patch";
 import type {
@@ -128,6 +129,7 @@ export function installMockApi(): void {
 
 function createMockApi(): AiTerminalApi {
   return {
+    remote: createUnsupportedRemoteApi(),
     quitApp: () => Promise.resolve(),
     // Phase 6 panel/voice stubs for the dev harness (no main process here).
     getAgentApiWorldSnapshot: () => Promise.resolve([]),

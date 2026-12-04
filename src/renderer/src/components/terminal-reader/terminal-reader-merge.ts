@@ -12,8 +12,7 @@ export function transcriptMessageEqual(a: TerminalTranscriptMessage, b: Terminal
     a.timestamp === b.timestamp &&
     a.provider === b.provider &&
     a.model === b.model &&
-    a.endsTurn === b.endsTurn &&
-    JSON.stringify(a.askUserQuestion ?? null) === JSON.stringify(b.askUserQuestion ?? null)
+    a.endsTurn === b.endsTurn
   );
 }
 

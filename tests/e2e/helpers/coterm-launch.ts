@@ -54,28 +54,38 @@ export async function launchCoterm(seed: SeedOptions = {}): Promise<LaunchedCote
   const repository = new Repository(database);
   const base = repository.getSettings();
   const workspacePath = seed.defaultWorkspacePath ?? process.cwd();
-  await repository.setSettings({
-    ...base,
-    ...(seed.theme ? { theme: seed.theme } : {}),
-    onboardingCompleted: seed.onboardingCompleted ?? true,
-    defaultWorkspacePath: workspacePath,
-    // Checkpoint button defaults off since 1.5.50; e2e keeps auditing it.
-    checkpoint: { ...base.checkpoint, topbarButton: true },
-    // Reading-mode button defaults off since 1.5.59; e2e keeps auditing it.
-    readingMode: { ...base.readingMode, topbarButton: true },
-    agentApi: { ...base.agentApi, enabled: seed.agentApiEnabled ?? base.agentApi.enabled },
-    voice: {
-      ...base.voice,
-      enabled: seed.voiceEnabled ?? base.voice.enabled,
-      sttUrl: seed.voiceSttUrl ?? base.voice.sttUrl,
-      sttModel: seed.voiceSttModel ?? base.voice.sttModel,
-      streamingDictation: seed.voiceStreamingDictation ?? base.voice.streamingDictation,
-    },
-    agentapi: {
-      ...base.agentapi,
-      voiceAgent: seed.agentapiVoiceAgent ?? base.agentapi.voiceAgent,
-    },
-  });
+  const previousShell = process.env.SHELL;
+  try {
+    // Repository's Linux default-shell resolver preserves $SHELL verbatim,
+    // while the settings enum accepts "bash". Keep the fixture's persisted
+    // settings valid without changing that production resolver contract.
+    if (process.platform === "linux") process.env.SHELL = "bash";
+    await repository.setSettings({
+      ...base,
+      ...(seed.theme ? { theme: seed.theme } : {}),
+      onboardingCompleted: seed.onboardingCompleted ?? true,
+      defaultWorkspacePath: workspacePath,
+      // Checkpoint button defaults off since 1.5.50; e2e keeps auditing it.
+      checkpoint: { ...base.checkpoint, topbarButton: true },
+      // Reading-mode button defaults off since 1.5.59; e2e keeps auditing it.
+      readingMode: { ...base.readingMode, topbarButton: true },
+      agentApi: { ...base.agentApi, enabled: seed.agentApiEnabled ?? base.agentApi.enabled },
+      voice: {
+        ...base.voice,
+        enabled: seed.voiceEnabled ?? base.voice.enabled,
+        sttUrl: seed.voiceSttUrl ?? base.voice.sttUrl,
+        sttModel: seed.voiceSttModel ?? base.voice.sttModel,
+        streamingDictation: seed.voiceStreamingDictation ?? base.voice.streamingDictation,
+      },
+      agentapi: {
+        ...base.agentapi,
+        voiceAgent: seed.agentapiVoiceAgent ?? base.agentapi.voiceAgent,
+      },
+    });
+  } finally {
+    if (previousShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = previousShell;
+  }
   // Seed a project directly via the repository so scenarios that need a
   // project (sidebar/explorer/picker/terminal) don't have to drive the native
   // folder picker, which is unavailable in headless Electron E2E.
@@ -98,7 +108,10 @@ export async function launchCoterm(seed: SeedOptions = {}): Promise<LaunchedCote
 
   const application = await electron.launch({
     executablePath: electronPath,
-    args: [".", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
+    // package.json intentionally has no Electron `main` after the Tauri cutover.
+    // These retained renderer fixtures still own their parity Electron main;
+    // launch that entry directly instead of relying on retired package metadata.
+    args: ["out/main/index.js", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -110,6 +123,10 @@ export async function launchCoterm(seed: SeedOptions = {}): Promise<LaunchedCote
       // under concurrent desktop use. Offscreen keeps frames flowing no matter
       // what is on the desktop; pointer clicks and screenshots still work.
       COTERM_E2E_HEADLESS: "1",
+      ...(process.platform === "linux" ? { SHELL: "bash" } : {}),
+      // The Electron parity fixture has no post-cutover remote backend. Picker
+      // tests exercise only local projects, using a read-only empty remote API.
+      COTERM_E2E_REMOTE_STUB: "1",
       ...(seed.mobileViewport ? { COTERM_E2E_MOBILE_VIEWPORT: "1" } : {}),
       ...(seed.voiceTestHarness ? { COTERM_E2E_VOICE_HARNESS: "1" } : {}),
       NODE_ENV: "production",

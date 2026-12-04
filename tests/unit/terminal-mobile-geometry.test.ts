@@ -1,12 +1,46 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { fontSizeForViewport, isInMobileInputZone, nextPinchFontSize } from "../../src/renderer/src/components/terminal-mobile-geometry";
+import { fontSizeForViewport, isInMobileInputZone, mobileFillFontSize, nextPinchFontSize } from "../../src/renderer/src/components/terminal-mobile-geometry";
 import {
   applyRemoteHorizontalTouchPan,
   MOBILE_LAYOUT_QUERY,
   NARROW_LAYOUT_QUERY,
   resetRemoteHorizontalPan,
 } from "../../src/renderer/src/components/terminal-responsive";
+
+describe("mobileFillFontSize", () => {
+  // 600px pane, line height 1.15: 13px fits floor(600 / 14.95) = 40 rows.
+  const base = { configured: 13, viewportHeight: 600, lineHeight: 1.15 };
+
+  it("keeps the configured size for the grid the phone fitted to itself", () => {
+    expect(mobileFillFontSize({ ...base, rows: 40, onlyWhenShort: true })).toBe(13);
+    // Even when that grid has fewer rows than the font size (landscape +
+    // composer), where a floored fill would still round up to 14px and push
+    // the fitted cols past the pane's right edge.
+    expect(mobileFillFontSize({ ...base, viewportHeight: 119, rows: 7, onlyWhenShort: true })).toBe(13);
+  });
+
+  it("grows the font so a shorter desktop-owned grid fills the pane (AT-158)", () => {
+    expect(mobileFillFontSize({ ...base, rows: 28, onlyWhenShort: true })).toBe(18);
+  });
+
+  it("judges 'short' by the rows the phone measured, not the line-height estimate", () => {
+    // Real cells can be taller than font*lineHeight: the phone's claim fitted
+    // 37 rows, so a 37-row PTY is its own grid and keeps the configured font.
+    expect(mobileFillFontSize({ ...base, rows: 37, onlyWhenShort: true })).toBe(14);
+    expect(mobileFillFontSize({ ...base, rows: 37, onlyWhenShort: true, fittedRows: 37 })).toBe(13);
+    expect(mobileFillFontSize({ ...base, rows: 30, onlyWhenShort: true, fittedRows: 37 })).toBe(17);
+  });
+
+  it("never shrinks below the configured size", () => {
+    expect(mobileFillFontSize({ ...base, rows: 60, onlyWhenShort: true })).toBe(13);
+    expect(mobileFillFontSize({ ...base, rows: 60, onlyWhenShort: false })).toBe(13);
+  });
+
+  it("always fills for viewers that do not own the grid (desktop-app remote PTYs)", () => {
+    expect(mobileFillFontSize({ ...base, viewportHeight: 119, rows: 7, onlyWhenShort: false })).toBe(14);
+  });
+});
 
 describe("fontSizeForViewport", () => {
   it("fills the usable height by deriving font size from viewport/rows/lineHeight", () => {
@@ -89,7 +123,7 @@ describe("nextPinchFontSize", () => {
   it("uses the actual terminal host height and recomputes only before manual pinch override", () => {
     const source = readFileSync("src/renderer/src/components/TerminalDock.tsx", "utf8");
     expect(source).toContain("viewportHeight: host.clientHeight > 0 ? host.clientHeight : window.innerHeight");
-    expect(source).toContain("if (isMobileViewport && !pinchOverrideRef.current)");
+    expect(source).toContain("if (isMobileViewport && !pinchOverrideRef.current) {");
     expect(source).toContain("pinchOverrideRef.current = true");
   });
 });

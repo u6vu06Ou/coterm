@@ -22,18 +22,23 @@ export function terminalCopyText(
   return event.ctrlKey && event.key.toLowerCase() === "c" && selection ? cleanTerminalCopy(selection) : null;
 }
 
+/** Normalize platform newlines and remove clipboard padding without touching indentation. */
+export function cleanReadingCopy(text: string): string {
+  const lines = text
+    .split(/\r\n?|\n/u)
+    .map((line) => line.replace(/[ \t\u00a0]+$/u, ""));
+  while (lines[0] === "") lines.shift();
+  while (lines.at(-1) === "") lines.pop();
+  return lines.join("\n");
+}
+
 /**
- * Tidy a terminal selection for pasting elsewhere (2026-10-06: pasted text had
- * stray spaces at every line break). Two sources of junk:
- *  1. trailing padding — TUIs paint rows full-width with spaces;
- *  2. hanging indent — agent CLIs wrap a paragraph themselves and indent every
- *     continuation row ("● text" / "  more text"), so a selection that starts
- *     at the text gets those leading spaces after each newline.
+ * Terminal hanging-indent cleanup runs after the shared newline/padding pass.
  * Only the indent shared by ALL continuation rows is removed, and only when
- * the first row is indented less — relative indentation (code) survives.
+ * the first row is indented less; relative indentation in nested code survives.
  */
 export function cleanTerminalCopy(text: string): string {
-  const lines = text.split(/\r?\n/).map((line) => line.replace(/[ \t\u00a0]+$/u, ""));
+  const lines = cleanReadingCopy(text).split("\n");
   if (lines.length > 1) {
     const indentOf = (line: string): number => line.length - line.trimStart().length;
     const rest = lines.slice(1).filter((line) => line.length > 0);

@@ -7,43 +7,53 @@
 
 - 發布分支：`master`。
 - tag：`v<package-version>`。
-- Windows installer：`release/Coterm-<package-version>-Setup.exe`。
-- GitHub Release 必須附上與 `package.json.version` 相同版本的 installer。
+- Windows stable installer：`Coterm_<package-version>_x64-setup.exe`（Tauri NSIS 原生命名）。
+- Linux：同版號的 `.deb` 與 AppImage。
+- GitHub Release 必須附上與 `package.json.version` 相同版本的原生產物；不得上傳舊 Electron build。
 
 ## 機器閘門
 
-以下命令全部 exit 0 才可發布，不得降低 coverage、skip job 或用
-`continue-on-error` 製造綠燈：
+以下命令全部 exit 0 才可發布，不得降低 coverage、skip job、把 opt-in ignored 當成已測，或用
+`continue-on-error` 製造綠燈。Linux packaged/xvfb gates 在 Ubuntu 24.04 執行：
 
-```powershell
+```sh
 npm run ci:quality
-npm run test:ui:total:strict
-npm run ci:bdd
-npm run test:packaged
+cargo test --workspace --all-features --locked
+bash scripts/check-rust-cutover.sh
+npm run tauri:build:linux
+xvfb-run -a npm run test:e2e
+xvfb-run -a bash scripts/smoke-linux-package.sh
+bash scripts/verify-linux-bundles.sh
 npm run release:check
 ```
 
-`sync-and-ship.bat` 會在本機依序執行 quality、UI、BDD 與 packaged smoke gate；任何一項
-失敗都不得發布。GitHub Actions 僅保留作為 PR／手動 `workflow_dispatch` 的診斷備援，
-不由 push、release 或 `/ship` 自動觸發，也不阻擋發布。
+Windows 必須在原生 Windows runner 另跑 `cargo test --workspace --all-features --locked` 與
+`npm run tauri:build`，再對產生的 NSIS installer 做人工 smoke。`.github/workflows/rust-port.yml`
+以 Ubuntu + Windows matrix 執行 typecheck、cutover gate、完整 Rust tests 與 Tauri build。
+`.github/workflows/ci.yml` 保留 TypeScript quality/parity oracle；不得恢復 Electron BDD、UI-total
+或 packaged launcher。
 
 ## 人工 smoke
 
-每次發布都建立一份帶日期、commit SHA 與 tester 的證據，至少覆蓋：
+每次發布都建立一份含日期、commit SHA 與 tester 的證據，至少覆蓋：
 
-1. Desktop：安裝／啟動／關閉、建立 PTY、輸入與輸出正常。
-2. Web/mobile：layout、選取、scrollback 與 exactly-once input 同步。
-3. Windows IME：新注音 composition box 穩定，送字不重複。
-4. Reader：active 與 non-active pane 都可開啟；unsupported/not-found/ambiguous 正確 fallback。
-5. Voice target lock：錄音期間鎖定原 terminal，只插入文字、不自動 Enter。
-6. Provider representative paths：依本次 release notes 列出新增或風險較高的 profile。
+1. Desktop：安裝／啟動／關閉、建立真實 PTY、輸入與輸出、重啟 reconnect、SQLite 持久化。
+2. Web/mobile：layout、選取、scrollback、exactly-once input 與 `/live` 同步。
+3. Windows IME：新注音 composition box 穩定，送字不重複；Windows通知、WebView2 crash recovery與NSIS
+   side-by-side channel 必須在原生 Windows 實測。
+4. Reader/artifacts：active 與 non-active pane 都可開啟；unsupported/not-found/ambiguous 正確 fallback。
+5. Voice target lock：錄音期間鎖定原 terminal，只插入文字、不自動 Enter。即時雙向通話與麥克風／
+   喇叭若沒有真人測試，不可由 offline protocol tests 取代。
+6. Browser：真正的 Chromium navigation/action、approval/secret boundary、crash fallback 與 artifact
+   寫入；missing/crash/timeout 不可拖垮一般 PTY。
+7. Provider representative paths：依 release notes 列出新增或高風險 profile，實際模型未跑的項目明示。
 
 For the my-kimi release, smoke both `claude-local-big` and `codex-local-big`: confirm the
-400,000 context contract, `high` reasoning, one real tool result, correct
-session owner/Reader binding, and restart/resume without cross-harness fallback.
+400,000 context contract, `high` reasoning, one real tool result, correct session owner/Reader binding,
+and restart/resume without cross-harness fallback.
 
-真實硬體、網路、VPN、provider API 或 credential 不可用時，該項只能標
-`BLOCKED`，不得用 mock、單元測試或推測宣稱 `PASS`。
+真實硬體、網路、VPN、provider API 或 credential 不可用時，該項只能標 `BLOCKED`，不得用 mock、
+單元測試、Linux source audit 或推測宣稱 `PASS`。
 
 ## 已知問題模板
 
@@ -53,36 +63,34 @@ session owner/Reader binding, and restart/resume without cross-harness fallback.
 |---|---|---|---|---|
 | （無則填 None） | OPEN / BLOCKED / DEFERRED | 可重現命令或人工步驟 | 使用者可感知影響 | URL |
 
-不得沿用無法由目前程式碼、測試或 live evidence 證實的歷史 blocked／lint debt。
+不得沿用無法由目前程式碼、測試或 live evidence 證實的舊版 blocked／lint debt。
 
 ## 發布流程
 
 1. 確認在 `master`，working tree 只含本次授權的 release 變更。
-2. 依序跑完五個機器閘門並保存摘要。
+2. 依序跑完機器閘門並保存摘要；Windows native gate 不可用時不得宣稱 Windows release ready。
 3. 執行人工 smoke；未執行的真實環境項目標 `BLOCKED`。
-4. `npm run dist`，核對 installer 檔名與 `package.json.version`。
+4. 由目標平台執行 `npm run dist`，核對原生 installer 檔名與 `package.json.version`。
 5. 建立 `v<package-version>` tag、推送 `master` 與 tag。
-6. 建立或更新 GitHub Release，上傳 installer，附 CI run URL、commit SHA 與已知問題。
+6. 建立或更新 GitHub Release，上傳產物，附 CI run URL、commit SHA 與已知問題。
 
-## Beta side-by-side 安裝（v1.5 Phase 0C）
+## Beta side-by-side 安裝
 
-目的：不動既存 stable 正式環境；本 prerelease 的 `npm run dist`（等同
-`npm run dist:beta`）產出可同機並存的 Beta，只有明確的 `npm run dist:stable`
-才使用 legacy stable builder identity。
-channel 判定：任何 prerelease 版號（含 `-`，例 `1.5.0-beta.1`）自動 beta，或
-`COTERM_CHANNEL=beta`/`stable` 強制指定（`src/main/core/app-identity.ts`）。
+目的：不改寫 stable 正式環境。`npm run dist` 由 `scripts/tauri-dist.ts` 依版號／
+`COTERM_CHANNEL` 選 channel；`npm run dist:beta` 與 `npm run dist:stable` 可明確指定。
+Beta 使用 `src-tauri/tauri.beta.conf.json` overlay，stable 與平台共用 resources 不複製成第二份清單。
+原生 runtime 由 packaged identifier、版號與 explicit override 選擇同一 channel 的 userData/Web port。
 
-| 資源 | stable（不變，逐字保留） | beta |
+| 資源 | stable（逐字保留） | beta |
 |---|---|---|
-| appId | `io.coterm.app` | `io.coterm.app.beta` |
-| productName / exe | Coterm | Coterm Beta |
-| userData | `%APPDATA%\Coterm` | `%APPDATA%\Coterm Beta` |
-| remote-config dir | `%LOCALAPPDATA%\Coterm` | `%LOCALAPPDATA%\Coterm Beta` |
+| identifier | `io.coterm.app` | `io.coterm.app.beta` |
+| productName / 顯示名稱 | Coterm | Coterm Beta |
+| userData | channel-owned `Coterm` | channel-owned `Coterm Beta` |
 | Agent API 預設 port | 43127 | 43128 |
-| installer 檔名 | `Coterm-<v>-Setup.exe` | `Coterm Beta-<v>-Setup.exe` |
+| NSIS installer 檔名 | `Coterm_<v>_x64-setup.exe` | `Coterm Beta_<v>_x64-setup.exe` |
 
-userData 下所有 channel 自有資源（SQLite、settings.json、session-index、
-browser profiles、agent-api token、agent launchers、logs）依上表全隔離；
-NSIS `deleteAppDataOnUninstall=false`，移除任一方都不動對方資料。
-Rollback：直接停用/移除 Beta 即可——stable 的每個值都與 1.4.x 逐字相同
-（`tests/unit/app-identity.test.ts` 鎖定），無資料遷移。
+兩個 channel 的 SQLite、settings、session index、browser profiles、agent token、launchers 與 logs
+全部隔離；`tauri.windows.conf.json` 鎖定 current-user NSIS，且不使用自訂 uninstall hooks或資料刪除邏輯，
+沿用 Tauri 預設的 channel app-data 保留行為。
+`tests/unit/app-identity.test.ts`、Rust `package_metadata` 與 channel unit tests 鎖定這個契約。
+Rollback：停用／移除 Beta，不執行資料遷移，也不讓兩個 backend 同時開啟同一帳本。

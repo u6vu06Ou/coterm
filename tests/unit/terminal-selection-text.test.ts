@@ -60,10 +60,10 @@ describe("selectionTextFromRows — wraps", () => {
   it("joins a soft-wrapped row tight (the terminal only breaks full rows)", () => {
     // 40 columns: the path fills the row except its last 3 cells, which the
     // terminal may not use for a further path character.
-    const first = [...narrow("D:\\workspace\\MY_RESEARCH\\research\\OBSE"), ...spaces(0)];
-    const second = [...narrow("RVATORY_20261022.html")];
+    const first = [...narrow("C:\\projects\\demo\\reports\\output\\REPO"), ...spaces(0)];
+    const second = [...narrow("RT_20261022.html")];
     expect(selectionTextFromRows([row(first, { soft: true }), row(second)])).toBe(
-      "D:\\workspace\\MY_RESEARCH\\research\\OBSE" + "RVATORY_20261022.html",
+      "C:\\projects\\demo\\reports\\output\\REPO" + "RT_20261022.html",
     );
   });
 

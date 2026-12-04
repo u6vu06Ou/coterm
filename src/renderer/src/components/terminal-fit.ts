@@ -90,6 +90,32 @@ export function readTerminalCellMetrics(
 }
 
 /**
+ * xterm 6.1's public scroll methods dereference the same throwing dimensions
+ * getter as cell measurement. Deferred rAF/replay callbacks can therefore crash
+ * when their engine was disposed or its WebGL renderer changed in between.
+ * Treat scrolling as best-effort; the next healthy frame can pin again.
+ */
+export function scrollTerminalLinesSafely(terminal: Terminal, lines: number): boolean {
+  if (!Number.isFinite(lines) || lines === 0 || !readTerminalCellMetrics(terminal)) return false;
+  try {
+    terminal.scrollLines(lines);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function scrollTerminalToBottomSafely(terminal: Terminal): boolean {
+  if (!readTerminalCellMetrics(terminal)) return false;
+  try {
+    terminal.scrollToBottom();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * FitAddon.fit() replacement for DESKTOP tiles: same clear+resize semantics,
  * but measured against the host's content box (see the header comment). The
  * browser/mobile path never calls this — remote clients mirror the PTY's own
@@ -102,8 +128,24 @@ export function fitTerminalToHost(terminal: Terminal, host: HTMLElement): boolea
   const core = (terminal as unknown as {
     _core?: { _renderService?: { clear(): void } };
   })._core;
-  const cell = readTerminalCellMetrics(terminal);
-  if (!cell || cell.width === 0 || cell.height === 0) return false;
+  const grid = proposeTerminalGridForHost(terminal, host);
+  if (!grid) return false;
+  if (terminal.rows !== grid.rows || terminal.cols !== grid.cols) {
+    core?._renderService?.clear();
+    terminal.resize(grid.cols, grid.rows);
+  }
+  return true;
+}
+
+/** The cols/rows that fit `host` at the terminal's current cell size (or, with
+ * `atFontSize`, at that font size, scaling the measured cell), without
+ * resizing anything. Null before the renderer has measured a cell. */
+export function proposeTerminalGridForHost(terminal: Terminal, host: HTMLElement, atFontSize?: number): TileGrid | null {
+  const measured = readTerminalCellMetrics(terminal);
+  if (!measured || measured.width === 0 || measured.height === 0) return null;
+  const currentFontSize = terminal.options.fontSize ?? 0;
+  const scale = atFontSize !== undefined && atFontSize > 0 && currentFontSize > 0 ? atFontSize / currentFontSize : 1;
+  const cell = { width: measured.width * scale, height: measured.height * scale };
   const style = window.getComputedStyle(host);
   const px = (name: string): number => {
     const value = Number.parseFloat(style.getPropertyValue(name));
@@ -116,7 +158,7 @@ export function fitTerminalToHost(terminal: Terminal, host: HTMLElement): boolea
   const scrollbarWidth = options.scrollback === 0
     ? 0
     : options.overviewRuler?.width || XTERM_FALLBACK_SCROLLBAR_WIDTH;
-  const grid = proposeTileGrid({
+  return proposeTileGrid({
     hostClientWidth: host.clientWidth,
     hostClientHeight: host.clientHeight,
     paddingTop: px("padding-top"),
@@ -127,10 +169,4 @@ export function fitTerminalToHost(terminal: Terminal, host: HTMLElement): boolea
     cellWidth: cell.width,
     cellHeight: cell.height,
   });
-  if (!grid) return false;
-  if (terminal.rows !== grid.rows || terminal.cols !== grid.cols) {
-    core?._renderService?.clear();
-    terminal.resize(grid.cols, grid.rows);
-  }
-  return true;
 }

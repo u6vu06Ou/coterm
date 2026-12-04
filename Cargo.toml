@@ -1,0 +1,35 @@
+[workspace]
+members = ["rust/crates/*", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "1.5.83"
+edition = "2024"
+license = "MIT"
+authors = ["Coterm contributors"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# Debug builds were ~49 GiB per full cycle: rustc embeds full DWARF (debug=2)
+# for every crate, including dependencies, and `target/debug` had grown past
+# the free space of the 96 GiB disk. Line tables keep `file:line` in panics
+# and debuggers while dropping variable/type detail; dependencies are never
+# stepped through, so they carry no debuginfo at all. incremental stays on:
+# it costs ~1.2 GiB but keeps single-crate edit/rebuild cycles at ~6 s
+# (measured; with it off the same edit takes ~18-24 s).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

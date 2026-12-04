@@ -34,6 +34,7 @@ export const rpcMethods = [
   // Phase 6: voice agent / panel over the SAME authenticated surface — the
   // STT key and world state stay in main; mobile receives redacted text.
   "getAgentApiWorldSnapshot", "getAgentApiSemanticState", "agentapiVoiceTurn", "interruptAgentApiVoice", "liveVoiceSession", "transcribeVoiceAgent",
+  "remoteListMachines", "remoteListTerminals", "remoteOpenTerminal", "remoteAttachTerminal", "remoteDetachTerminal", "remoteWriteTerminal", "remoteResizeTerminal", "remoteCloseTerminal",
 ] as const;
 
 export type RpcMethod = (typeof rpcMethods)[number];

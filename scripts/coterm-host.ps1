@@ -60,6 +60,18 @@ function Show-Status {
   }
 }
 
+function Get-CotermExecutable {
+  $candidates = @(
+    (Join-Path $env:LOCALAPPDATA 'Coterm\coterm.exe'),
+    (Join-Path $Repo 'target\release\coterm.exe')
+  )
+  $resolved = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $resolved) {
+    throw "Coterm Tauri executable is missing. Install Coterm or run npm run build:unpack."
+  }
+  return $resolved
+}
+
 function Start-Host {
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
   $existing = Get-State
@@ -71,12 +83,7 @@ function Start-Host {
   foreach ($name in 'teamDomain', 'audience', 'remoteRoots') {
     if (-not $config.$name) { throw "remote-config.json is missing $name." }
   }
-  $installedExe = Join-Path $env:LOCALAPPDATA 'Programs\Coterm\Coterm\Coterm.exe'
-  $unpackedExe = Join-Path $Repo 'release\win-unpacked\Coterm.exe'
-  $cotermExe = if (Test-Path -LiteralPath $installedExe) { $installedExe } else { $unpackedExe }
-  if (-not (Test-Path -LiteralPath $cotermExe)) {
-    throw "Coterm is not installed and $unpackedExe is missing. Run npm run dist or npm run build:unpack."
-  }
+  $cotermExe = Get-CotermExecutable
   $cloudflared = (Get-Command cloudflared).Source
   $cotermListener = Get-CotermListener $cotermExe
   $cotermRunning = [bool]$cotermListener
@@ -181,10 +188,7 @@ switch ($Action) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
   }
   'InstallSummary' {
-    $installedExe = Join-Path $env:LOCALAPPDATA 'Programs\Coterm\Coterm\Coterm.exe'
-    $unpackedExe = Join-Path $Repo 'release\win-unpacked\Coterm.exe'
-    $cotermExe = if (Test-Path -LiteralPath $installedExe) { $installedExe } else { $unpackedExe }
-    if (-not (Test-Path -LiteralPath $cotermExe)) { throw 'Coterm executable not found.' }
+    $cotermExe = Get-CotermExecutable
     $taskAction = New-ScheduledTaskAction -Execute $cotermExe -Argument '--summarize-all'
     $trigger = New-ScheduledTaskTrigger -Daily -At '04:30'
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable

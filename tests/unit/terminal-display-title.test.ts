@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cleanSessionTitle, cwdBasename, isJunkSessionTitle, isPlaceholderSessionTitle, marqueeDurationSeconds, resolveDisplayTitle, resolvePaneDisplayTitle, resolveSemanticSessionSummary, shouldMarqueeSessionSummary, shortCwd, tabDisplayMode } from "../../src/renderer/src/components/terminal-display-title";
 
-const agentInfo = { isAgent: true, profile: "pwsh", cwd: "D:\\workspace\\sync_party", title: "sync_party" } as const;
+const agentInfo = { isAgent: true, profile: "pwsh", cwd: "C:\\projects\\my_app", title: "my_app" } as const;
 
 describe("isPlaceholderSessionTitle", () => {
   it("refuses provider markers but keeps real summaries", () => {
@@ -117,8 +117,8 @@ describe("cleanSessionTitle", () => {
 
 describe("cwdBasename", () => {
   it("normalizes Windows separators and trailing slashes", () => {
-    expect(cwdBasename("D:\\workspace\\sync_party")).toBe("sync_party");
-    expect(cwdBasename("D:/workspace/sync_party/")).toBe("sync_party");
+    expect(cwdBasename("C:\\projects\\my_app")).toBe("my_app");
+    expect(cwdBasename("C:/projects/my_app/")).toBe("my_app");
     expect(cwdBasename("")).toBe(null);
   });
 });
@@ -154,8 +154,8 @@ describe("tabDisplayMode", () => {
 describe("resolveDisplayTitle", () => {
   it("treats a title equal to the cwd basename as no summary", () => {
     expect(resolveDisplayTitle(agentInfo, null)).toBe(null);
-    expect(resolveDisplayTitle({ ...agentInfo, cwd: "D:\\workspace\\sync_party\\" }, null)).toBe(null);
-    expect(resolveDisplayTitle({ ...agentInfo, cwd: "D:/workspace/sync_party" }, "sync_party")).toBe(null);
+    expect(resolveDisplayTitle({ ...agentInfo, cwd: "C:\\projects\\my_app\\" }, null)).toBe(null);
+    expect(resolveDisplayTitle({ ...agentInfo, cwd: "C:/projects/my_app" }, "my_app")).toBe(null);
   });
 
   it("shows a real summary", () => {
@@ -167,19 +167,19 @@ describe("resolveDisplayTitle", () => {
   });
 
   it("prefers Codex's generated task title over its cwd-only OSC title", () => {
-    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "Explain the llm-tools codebase" }, "sync_party"))
+    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "Explain the llm-tools codebase" }, "my_app"))
       .toBe("Explain the llm-tools codebase");
     expect(resolvePaneDisplayTitle(
       { ...agentInfo, agentSummaryTitle: "Explain the llm-tools codebase" },
-      "sync_party",
+      "my_app",
       "我在檢查 config 的細節。",
     )).toBe("Explain the llm-tools codebase");
   });
 
   it("rejects an agentSummaryTitle equal to the cwd basename or shell default", () => {
-    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "sync_party" }, "Live summary")).toBe("Live summary");
+    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "my_app" }, "Live summary")).toBe("Live summary");
     expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "PowerShell" }, "Live summary")).toBe("Live summary");
-    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "sync_party" }, null)).toBe(null);
+    expect(resolveDisplayTitle({ ...agentInfo, agentSummaryTitle: "my_app" }, null)).toBe(null);
   });
 
   it("shows nothing for non-agent tiles and shell defaults", () => {
@@ -196,7 +196,7 @@ describe("resolveDisplayTitle", () => {
     // Junk from the live stream must not shadow a good persisted title.
     expect(resolveDisplayTitle({ ...agentInfo, title: "Real summary" }, junk)).toBe("Real summary");
     // …and junk NEVER passes through even when nothing else exists.
-    expect(resolveDisplayTitle({ ...agentInfo, title: "sync_party" }, "─".repeat(10))).toBe(null);
+    expect(resolveDisplayTitle({ ...agentInfo, title: "my_app" }, "─".repeat(10))).toBe(null);
   });
 
   it("accepts a real Claude Code OSC summary for claude and claude-team panes", () => {
@@ -240,7 +240,7 @@ describe("resolvePaneDisplayTitle", () => {
   });
 
   it("still refuses a Codex OSC title that is only the cwd basename", () => {
-    const codex = { ...agentInfo, agentProfile: "codex-official" as const, title: "sync_party" };
+    const codex = { ...agentInfo, agentProfile: "codex-official" as const, title: "my_app" };
     expect(resolvePaneDisplayTitle(codex, null, null)).toBeNull();
     expect(resolvePaneDisplayTitle({ ...codex, agentSummaryTitle: "Generated task title" }, null, null))
       .toBe("Generated task title");

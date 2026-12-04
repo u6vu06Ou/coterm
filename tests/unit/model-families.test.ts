@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MODEL_FAMILIES, isRetiredModel, resolveModelFamily } from "../../src/shared/model-families";
+import { LIVE_PROXY_MODEL_IDS, MODEL_FAMILIES, isRetiredModel, resolveModelFamily } from "../../src/shared/model-families";
 import type { AgentOption } from "../../src/shared/types";
 import { deriveAgentOptions, pickerBackendGroups } from "../../src/shared/agent-options";
 
@@ -25,13 +25,11 @@ describe("model family table", () => {
       "my-glm-flash",
       "my-glm-flash",
       "my-glm",
-      "my-glm",
-      "my-glm-flash",
-      "claude-sonnet-4-6",
-      "claude-opus-4-20250514",
     ]) {
       expect(resolveModelFamily(spelling).canonical, spelling).toBe("my-glm-flash");
     }
+    expect(resolveModelFamily("claude-sonnet-4-6").canonical).toBe("my-glm-flash");
+    expect(resolveModelFamily("claude-opus-4-20250514").canonical).toBe("my-glm-flash");
   });
 
   it("keeps the uncensored checkpoint apart from plain Qwen", () => {
@@ -55,6 +53,14 @@ describe("model family table", () => {
     }
   });
 
+  it("keeps every live proxy alias out of the retired guard", () => {
+    for (const model of LIVE_PROXY_MODEL_IDS) {
+      expect(isRetiredModel(model), model).toBe(false);
+    }
+    expect(isRetiredModel("my-glm-flash")).toBe(false);
+    expect(resolveModelFamily("my-ds-flash").canonical).toBe("my-ds");
+  });
+
   it("gives an unlisted model its own backend instead of merging it", () => {
     const resolved = resolveModelFamily("brand-new-model");
     expect(resolved.canonical).toBe("brand-new-model");
@@ -64,48 +70,36 @@ describe("model family table", () => {
 });
 
 describe("picker backend grouping", () => {
-  it("renders one row per backend for the built-in free list", () => {
+  it("renders one row per live built-in backend and drops retired entries", () => {
     const rows = pickerBackendGroups(deriveAgentOptions());
     const keys = rows.map((row) => row.key);
+    expect(keys).toEqual(["my-glm-flash", "my-qwen", "my-qwen-freeform", "my-kimi", "my-ds"]);
     expect(new Set(keys).size).toBe(keys.length);
-    // The flagship trio that used to be three rows is now one row, two chips.
     const glm = rows.find((row) => row.key === "my-glm-flash");
     expect(glm?.members.map((member) => member.harness)).toEqual(["claude", "codex"]);
-    // 744B is a backend of its own, retired, and never merged into the live row.
-    const retired = rows.filter((row) => row.retired);
-    expect(retired.map((row) => row.key)).toEqual(["my-glm-max"]);
-    expect(rows.indexOf(retired[0]!)).toBe(rows.length - 1);
+    expect(rows.some((row) => row.retired || row.key === "my-glm-max" || row.key === "gemini")).toBe(false);
   });
 
-  it("folds built-ins and user-registered aliases into one kimi row", () => {
+  it("folds built-ins and user-registered spellings into one live Kimi row", () => {
     const rows = pickerBackendGroups(
       deriveAgentOptions({
         "claude-k1": { local: true, env: {}, label: "E2E Kimi Claude", model: "my-kimi" },
         "codex-k1": { local: true, env: {}, label: "E2E Kimi Codex", model: "my-kimi" },
-        "claude-k2": { local: true, env: {}, label: "E2E Kimi Alias", model: "upstream-my-kimi" },
       }),
     );
     const kimi = rows.filter((row) => row.key === "my-kimi");
     expect(kimi).toHaveLength(1);
-    // Three profiles, two harnesses → one row whose chips cover both harnesses.
-    expect(kimi[0]?.members.map((member) => member.harness)).toEqual(["claude", "codex"]);
-    // The alias is not deleted, it becomes a note on the row it belongs to.
-    expect(kimi[0]?.aliases).toContain("upstream-my-kimi");
+    expect(kimi[0]?.members.map((member) => member.id)).toEqual(["claude-local-kimi", "codex-local-kimi"]);
   });
 
-  it("sends retired profiles to the bottom and keeps unknown models alone", () => {
+  it("drops retired profiles and keeps explicit external custom models alone", () => {
     const rows = pickerBackendGroups([
       ...deriveAgentOptions(),
       { id: "claude-old", label: "舊模型", local: true, harness: "claude", model: "my-glm-max" },
       { id: "claude-new", label: "新模型", local: true, harness: "claude", model: "brand-new-model" },
     ] as unknown as AgentOption[]);
-    expect(rows.at(-1)?.key).toBe("my-glm-max");
-    expect(rows.at(-1)?.retired).toBe(true);
-    // Retired rows only ever sit at the end, so a live model is never below one.
-    expect(rows.filter((row) => row.retired).every((row) => rows.indexOf(row) >= rows.length - 1)).toBe(true);
+    expect(rows.some((row) => row.key === "my-glm-max" || row.retired)).toBe(false);
     expect(rows.map((row) => row.key)).toContain("brand-new-model");
-    // The hidden duplicate profile stays hidden: no chip, and its private alias
-    // never shows up as an alias note on the row it would have joined.
     const qwen = rows.find((row) => row.key === "my-qwen");
     expect(qwen?.members.map((member) => member.id)).not.toContain("claude-local-long");
     expect(qwen?.aliases).not.toContain("claude-3-5-sonnet-latest");

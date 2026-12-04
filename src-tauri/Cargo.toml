@@ -1,0 +1,80 @@
+[package]
+name = "coterm-tauri"
+description = "Tauri desktop shell for Coterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+build = "build.rs"
+default-run = "coterm"
+
+[features]
+default = ["browser-sidecar"]
+browser-sidecar = []
+live-voice-sidecar = []
+
+[lib]
+name = "coterm_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "coterm"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+coterm-browser = { path = "../rust/crates/coterm-browser" }
+coterm-contracts = { path = "../rust/crates/coterm-contracts" }
+coterm-core = { path = "../rust/crates/coterm-core" }
+coterm-providers = { path = "../rust/crates/coterm-providers" }
+coterm-remote = { path = "../rust/crates/coterm-remote", features = ["client"] }
+coterm-security = { path = "../rust/crates/coterm-security" }
+coterm-storage = { path = "../rust/crates/coterm-storage" }
+coterm-terminal = { path = "../rust/crates/coterm-terminal" }
+coterm-web = { path = "../rust/crates/coterm-web" }
+coterm-voice = { path = "../rust/crates/coterm-voice" }
+dunce = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-single-instance = "2.5.5"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"
+webkit2gtk = { version = "2.0.2", features = ["v2_20", "v2_34"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+tauri = { version = "2", features = ["test"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
+
+# Native WebView2 registration is isolated in one cfg(windows) module that
+# documents each unsafe COM call. Every other shell module still denies unsafe.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"

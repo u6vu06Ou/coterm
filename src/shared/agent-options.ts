@@ -1,12 +1,18 @@
 import type { CustomProfileEntry } from "./schema";
 import { BUILTIN_AGENT_OPTIONS, type AgentOption } from "./types";
 import { resolveCodexProfileSpec } from "./codex-profiles";
-import { resolveModelFamily } from "./model-families";
+import { isLiveProxyModel, resolveModelFamily } from "./model-families";
 
 // Hot model registry (stage 1) — pure option-list derivation shared by main
 // (profilesChanged push payload), the renderer store (bootstrap fallback from
 // settings.customProfiles) and the e2e picker specs (expected DOM order).
 // No zod/Electron deps on purpose: every consumer runs in plain node too.
+
+function hideDeadDefaultProxyProfile(option: AgentOption, externalRoute = false): AgentOption {
+  const model = option.model ?? option.codex?.model;
+  if (!option.local || externalRoute || !model || isLiveProxyModel(model)) return option;
+  return { ...option, hidden: true };
+}
 
 /**
  * Compose the full agent option list: built-ins overlaid with the user's
@@ -24,7 +30,7 @@ export function deriveAgentOptions(
   const builtins = base.map((option) => {
     if (!option.id.startsWith("codex-") || option.codex) return option;
     const spec = resolveCodexProfileSpec(option.id, customProfiles);
-    return spec ? { ...option, codex: spec } : option;
+    return hideDeadDefaultProxyProfile(spec ? { ...option, codex: spec } : option);
   });
   const entries = customProfiles ? Object.entries(customProfiles) : [];
   if (entries.length === 0) return builtins;
@@ -57,7 +63,10 @@ export function deriveAgentOptions(
       });
     }
   }
-  return [...byId.values()];
+  return [...byId.values()].map((option) => hideDeadDefaultProxyProfile(
+    option,
+    Boolean(customProfiles?.[option.id]?.baseUrl?.trim()),
+  ));
 }
 
 export const FREE_GROUP_ORDER = ["claude", "codex", "other"] as const;
@@ -98,11 +107,11 @@ export function freeAgentGroups(options: AgentOption[]): Array<{ group: FreeAgen
     .filter((entry) => entry.agents.length > 0);
 }
 
-/** Full picker DOM order: free columns first, then the PAID column. */
+/** Full picker DOM order: PAID first, then live FREE backends. */
 export function pickerOptionOrder(options: AgentOption[]): AgentOption[] {
   return [
-    ...freeAgentGroups(options).flatMap((entry) => entry.agents),
     ...options.filter((option) => !option.local && !option.hidden),
+    ...freeAgentGroups(options).flatMap((entry) => entry.agents),
   ];
 }
 
@@ -142,7 +151,11 @@ export function pickerBackendGroups(options: AgentOption[]): PickerBackendRow[] 
     string,
     { order: number; harnesses: Set<string>; row: Omit<PickerBackendRow, "members" | "primaryId" | "aliases"> & { members: AgentOption[]; aliases: string[] } }
   >();
-  const visible = sortFreeAgents(options.filter((option) => option.local && !option.hidden));
+  const visible = sortFreeAgents(options.filter((option) =>
+    option.local
+    && !option.hidden
+    && !resolveModelFamily(option.model ?? option.codex?.model ?? option.id).retired
+  ));
   visible.forEach((option, position) => {
     const family = resolveModelFamily(option.model ?? option.codex?.model ?? option.id);
     const existing = rows.get(family.canonical);

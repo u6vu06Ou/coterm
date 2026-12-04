@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   TERMINAL_FONT_FAMILY,
+  TERMINAL_FONT_OPTIONS,
   TERMINAL_TYPOGRAPHY,
   TERMINAL_FONT_SIZE_MIN,
   TERMINAL_FONT_SIZE_MAX,
@@ -12,6 +13,15 @@ describe("terminal typography", () => {
     expect(TERMINAL_FONT_FAMILY.indexOf("Consolas")).toBeLessThan(
       TERMINAL_FONT_FAMILY.indexOf("Microsoft JhengHei UI"),
     );
+  });
+
+  it("keeps a phone monospace fallback ahead of proportional CJK in every choice", () => {
+    for (const option of TERMINAL_FONT_OPTIONS) {
+      const phoneMono = option.stack.indexOf("ui-monospace");
+      expect(phoneMono, option.id).toBeGreaterThanOrEqual(0);
+      expect(phoneMono, option.id).toBeLessThan(option.stack.indexOf("Microsoft JhengHei UI"));
+      expect(phoneMono, option.id).toBeLessThan(option.stack.indexOf("Noto Sans TC"));
+    }
   });
 
   it("uses restrained desktop weights and native glyph spacing", () => {

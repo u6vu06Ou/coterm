@@ -53,7 +53,7 @@ import {
   type ScrollLockEntry,
 } from "./terminal-ime-scroll-lock";
 import { moveToCellSequence } from "./terminal-click-caret";
-import { fontSizeForViewport, isInMobileInputZone, nextPinchFontSize } from "./terminal-mobile-geometry";
+import { isInMobileInputZone, mobileFillFontSize, nextPinchFontSize } from "./terminal-mobile-geometry";
 import { classifyMobileTerminalGesture } from "./mobile/mobile-input-gesture";
 import { mobileInputController } from "./mobile/mobile-input-controller";
 import { readMobileInputMode, resolveMobileTapAction } from "./mobile/mobile-input-mode";
@@ -64,9 +64,12 @@ import { resolveTerminalTheme } from "./terminal-themes";
 import { installTuiDragSelect } from "./terminal-tui-drag-select";
 import { clearSharedTextureAtlas, findNewCanvas, releaseWebglCanvas, snapshotCanvases, trackTerminalForAtlas } from "./terminal-gpu";
 import { findTuiInputCaret, installTypedLineMarker, type TypedLineMarker } from "./terminal-typed-line";
+import { installTerminalTurnRail, type TerminalTurnRailController } from "./terminal-turn-rail";
+import { replaceTerminalBuffer } from "./terminal-replay";
+import { withTerminalInputSafetyReset } from "./terminal-input-safety";
 import { calculateRemoteRows } from "./terminal-remote-rows";
 import { nextRemoteFitCorrectionFontSize, nextRemoteFitFontSize } from "./terminal-remote-fit";
-import { fitTerminalToHost, readTerminalCellMetrics } from "./terminal-fit";
+import { fitTerminalToHost, proposeTerminalGridForHost, readTerminalCellMetrics, scrollTerminalLinesSafely, scrollTerminalToBottomSafely } from "./terminal-fit";
 import {
   consumeTerminalWheelDelta,
   DEFAULT_TERMINAL_WHEEL_MULTIPLIER,
@@ -105,11 +108,21 @@ import { TerminalHydrationCoordinator, type TerminalSnapshotInput } from "./term
 import { classifySwipeAxis, SWIPE_AXIS_DECIDE_PX, consumeScrollDelta, installXtermMouseNaNGuard, planTouchWheelEvents, shouldOpenReaderOnSwipe, terminalCellHeight, touchMouseCell, xtermMouseReportingActive, xtermTriggerMouseEvent } from "./terminal-touch-scroll";
 import { resolveDisplayTitle, resolveSemanticSessionSummary } from "./terminal-display-title";
 import {
+  getRemoteApi,
+  remoteOutputForXterm,
+  sendRemoteTerminalInput,
+  type RemotePaneBinding,
+} from "../remote/model";
+import { RemoteTerminalStatusBanner } from "../remote/RemoteTerminalStatusBanner";
+import { subscribeRemoteTerminalOutput } from "../remote/output-router";
+import { closeRemoteTerminal, resizeRemoteTerminalTab, useRemoteStore } from "../remote/store";
+import {
   DEFAULT_READING_PRESET_ID,
   READING_PRESETS,
   readingSlotName,
   type ReadingSlotKey,
 } from "./reading-mode";
+import { prepareUploadImage } from "./upload-image";
 
 /**
  * Pane-header session summary: the short amber line between cwd and the model
@@ -167,14 +180,11 @@ function openTerminalPath(rawPath: string, projectId: string): void {
 }
 
 
-const UPLOADABLE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result.replace(/^data:[^,]*,/, "") : "");
-    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-    reader.readAsDataURL(file);
+async function attachPathsToTerminal(paths: string[], terminalId: string, profile: TerminalInfo["profile"]): Promise<void> {
+  if (paths.length === 0) return;
+  await window.aiTerminal.writeTerminal({
+    terminalId,
+    data: paths.map((path) => quoteTerminalPath(path, profile)).join(" "),
   });
 }
 
@@ -190,8 +200,11 @@ async function attachFilesToTerminal(files: File[], terminalId: string, profile:
       const realPath = window.aiTerminal.getPathForFile?.(file);
       if (realPath) {
         paths.push(realPath);
-      } else if (UPLOADABLE_IMAGE_TYPES.has(file.type)) {
-        const saved = await window.aiTerminal.saveUpload({ name: file.name, mimeType: file.type as "image/png", dataBase64: await fileToBase64(file) });
+      } else if (file.type.startsWith("image/")) {
+        // Same downscale as the phone top-bar camera button: the RPC body
+        // limit is 1 MB, and the saved path is all the agent needs.
+        const { dataBase64, mimeType } = await prepareUploadImage(file);
+        const saved = await window.aiTerminal.saveUpload({ name: file.name || `upload-${Date.now()}.jpg`, mimeType, dataBase64 });
         paths.push(saved.localPath);
       } else {
         useAppStore.getState().setError(`無法附加「${file.name}」：網頁版只能附加圖片。`);
@@ -200,11 +213,7 @@ async function attachFilesToTerminal(files: File[], terminalId: string, profile:
       useAppStore.getState().setError(reason instanceof Error ? reason.message : String(reason));
     }
   }
-  if (paths.length === 0) return;
-  await window.aiTerminal.writeTerminal({
-    terminalId,
-    data: paths.map((path) => quoteTerminalPath(path, profile)).join(" "),
-  });
+  await attachPathsToTerminal(paths, terminalId, profile);
 }
 
 // Bytes written to the PTY for Shift+Enter / Ctrl+Enter. "\n" (LF) bypasses
@@ -340,7 +349,9 @@ export function TerminalDock({ paneId, cwd }: { paneId?: string; cwd?: string | 
   const markBusy = useCallback((terminalId: string): void => {
     const existing = busyTimers.current.get(terminalId);
     if (existing) clearTimeout(existing);
-    setBusyTiles((prev) => prev.has(terminalId) ? prev : new Set(prev).add(terminalId));
+    // An agent TUI can emit several output chunks for one key. Refresh its
+    // idle timer, but dispatch React state only on the idle → busy transition.
+    if (!existing) setBusyTiles((prev) => new Set(prev).add(terminalId));
     busyTimers.current.set(terminalId, setTimeout(() => clearBusy(terminalId), 30_000));
   }, [clearBusy]);
 
@@ -367,12 +378,14 @@ export function TerminalDock({ paneId, cwd }: { paneId?: string; cwd?: string | 
   }, [clearBusy]);
 
   // #51: learn the generated launcher-shim dir once so +agent pastes a short
-  // shim call instead of the env wall. Failure → inline fallback everywhere.
+  // shim call instead of the env wall. The host exposes both .ps1 and native
+  // POSIX launchers; command style follows the actual terminal shell.
+  const launcherDialect = settings?.defaultShell === "pwsh" ? "powershell" : settings ? "posix" : undefined;
   useEffect(() => {
     window.aiTerminal.getAgentLauncherDir?.()
-      .then((dir) => setInteractiveLauncherDir(dir))
+      .then((dir) => setInteractiveLauncherDir(dir, launcherDialect))
       .catch(() => undefined);
-  }, []);
+  }, [launcherDialect]);
 
   // Hydrate terminal info for all tiles. Fetches workspace per distinct
   // projectId, then maps terminalId -> {info, scrollback}.
@@ -637,10 +650,12 @@ export function TerminalDock({ paneId, cwd }: { paneId?: string; cwd?: string | 
   useEffect(() => {
     const closeSelected = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.key.toLowerCase() !== "w") return;
+      const remoteKey = useRemoteStore.getState().selectedKey;
       const id = dockLayout.selectedTerminalId;
-      if (!id) return;
+      if (!remoteKey && !id) return;
       event.preventDefault();
-      void closeTile(id);
+      if (remoteKey) void closeRemoteTerminal(remoteKey);
+      else if (id) void closeTile(id);
     };
     window.addEventListener("keydown", closeSelected);
     return () => window.removeEventListener("keydown", closeSelected);
@@ -1355,7 +1370,7 @@ export function ContextBattery({
   );
 }
 
-function XtermPane({
+export function XtermPane({
   info,
   initialData,
   initialDataRevision,
@@ -1372,6 +1387,7 @@ function XtermPane({
   paneNumber,
   ptyCols,
   ptyRows,
+  remote,
 }: {
   info: TerminalInfo;
   initialData: string;
@@ -1390,7 +1406,76 @@ function XtermPane({
   paneNumber?: number | undefined;
   ptyCols: number;
   ptyRows: number;
+  remote?: RemotePaneBinding | undefined;
 }): React.JSX.Element {
+  const isRemotePane = remote !== undefined;
+  const isDesktopRemotePane = remote?.isDesktop === true;
+  // A phone fits the PTY it shows to its own pane (see the geometry claim
+  // below): daemon-owned remote PTYs directly, local PTYs through main's
+  // arbitration. Its font then only auto-grows for a grid SHORTER than its
+  // pane (one a focused desktop owns), never for its own fitted grid.
+  // Only desktop-app remote PTYs keep the geometry their own app owns.
+  const ownsRemoteGeometry = !isDesktopRemotePane;
+  // Live PTY grid for the long-lived mount effect: its closures outlive renders,
+  // and mirroring the mount-time info.cols/rows would snap xterm back to a stale
+  // grid on the next viewport event after the PTY was resized.
+  const ptyGridRef = useRef({ cols: info.cols, rows: info.rows });
+  // Rows this phone last measured as fitting its pane at the configured font
+  // (what its geometry claim sent); see mobileFillFontSize.
+  const fittedRowsRef = useRef<number | null>(null);
+  // The grid of the PTY this pane shows. A web viewer learns a local PTY's
+  // resize from main's terminalGeometry push (the terminal list is not
+  // re-fetched on resize), and mirrors it 1:1.
+  // A push is remembered with the list grid it superseded, so a later
+  // terminal-list refresh (a newer truth) wins again without an effect.
+  const [pushedGrid, setPushedGrid] = useState<{ cols: number; rows: number; overCols: number; overRows: number } | null>(null);
+  const ptyGridCols = pushedGrid && pushedGrid.overCols === info.cols && pushedGrid.overRows === info.rows ? pushedGrid.cols : info.cols;
+  const ptyGridRows = pushedGrid && pushedGrid.overCols === info.cols && pushedGrid.overRows === info.rows ? pushedGrid.rows : info.rows;
+  const ptyGrid = useMemo(() => ({ cols: ptyGridCols, rows: ptyGridRows }), [ptyGridCols, ptyGridRows]);
+  useEffect(() => {
+    if (!window.aiTerminal.isBrowser || isRemotePane) return;
+    const api = window.aiTerminal;
+    if (typeof api.onTerminalGeometryChanged !== "function") return;
+    return api.onTerminalGeometryChanged((payload) => {
+      if (payload.terminalId !== info.id) return;
+      setPushedGrid({ cols: payload.cols, rows: payload.rows, overCols: info.cols, overRows: info.rows });
+    });
+  }, [info.id, info.cols, info.rows, isRemotePane]);
+  useEffect(() => {
+    ptyGridRef.current = ptyGrid;
+  }, [ptyGrid]);
+  const remoteMachineId = remote?.machineId;
+  const remoteTerminalId = remote?.terminalId;
+  const remoteStateRef = useRef<RemotePaneBinding["state"]>(remote?.state ?? "attached");
+  useEffect(() => {
+    remoteStateRef.current = remote?.state ?? "attached";
+  }, [remote?.state]);
+  const writePaneInput = useCallback((data: string): void => {
+    if (isRemotePane && remoteMachineId && remoteTerminalId) {
+      // The link may drop between keydown and this write: discard rather than
+      // buffering, exactly like the detached banner tells the user.
+      void sendRemoteTerminalInput(
+        getRemoteApi(),
+        remoteMachineId,
+        remoteTerminalId,
+        remoteStateRef.current,
+        data,
+      ).catch(swallowIfTerminalGone);
+      return;
+    }
+    void window.aiTerminal.writeTerminal({ terminalId: info.id, data }).catch(swallowIfTerminalGone);
+  }, [info.id, isRemotePane, remoteMachineId, remoteTerminalId]);
+  const resizePane = useCallback((cols: number, rows: number): void => {
+    if (isRemotePane && remoteMachineId && remoteTerminalId) {
+      // A desktop-app pane owns its geometry; fitting the viewer must never
+      // resize that shared PTY. It renders with the listed cols/rows instead.
+      if (!isDesktopRemotePane) {
+        void getRemoteApi()?.resize(remoteMachineId, remoteTerminalId, cols, rows).catch(() => undefined);
+      }
+      return;
+    }
+    void window.aiTerminal.resizeTerminal({ terminalId: info.id, cols, rows });
+  }, [info.id, isDesktopRemotePane, isRemotePane, remoteMachineId, remoteTerminalId]);
   const lastTitleRef = useRef<string | null>(null);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleParserBufferRef = useRef("");
@@ -1458,6 +1543,7 @@ function XtermPane({
   const serializeRef = useRef<SerializeAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
   const typedLineRef = useRef<TypedLineMarker | null>(null);
+  const turnRailRef = useRef<TerminalTurnRailController | null>(null);
   const fontLoadCleanupRef = useRef<(() => void) | null>(null);
   // #96: which engine instance lost its WebGL context. The pixels fall back to
   // the DOM renderer (correct), but the window surface can stay half-transparent
@@ -1628,17 +1714,20 @@ function XtermPane({
     const mobile = window.matchMedia(MOBILE_LAYOUT_QUERY).matches;
     let next: number;
     if (mobile && host) {
-      next = Math.max(terminalFontSize, fontSizeForViewport({
+      next = mobileFillFontSize({
+        configured: terminalFontSize,
         viewportHeight: host.clientHeight > 0 ? host.clientHeight : window.innerHeight,
-        rows: Math.max(1, info.rows),
+        rows: Math.max(1, ptyGrid.rows),
         lineHeight: 1.15,
-      }));
+        onlyWhenShort: ownsRemoteGeometry,
+        fittedRows: fittedRowsRef.current,
+      });
     } else if (!mobile && window.aiTerminal.isBrowser && host) {
       // Remote web-desktop: shrink the local font so the whole host grid fits
       // the pane (no clipping, no horizontal scroll). Re-derives the same
       // target the ResizeObserver already applied, so the early-return below
       // holds and this effect cannot snap the fit back to the configured size.
-      next = remoteFitTargetFor(terminal, host, info.cols, info.rows, terminalFontSize) ?? terminalFontSize;
+      next = remoteFitTargetFor(terminal, host, ptyGrid.cols, ptyGrid.rows, terminalFontSize) ?? terminalFontSize;
     } else {
       next = terminalFontSize;
     }
@@ -1649,13 +1738,9 @@ function XtermPane({
       if (!window.aiTerminal.isBrowser) {
         if (host) fitTerminalToHost(terminal, host);
         noteDesktopResizeSent(terminal.cols, terminal.rows);
-        void window.aiTerminal.resizeTerminal({
-          terminalId: info.id,
-          cols: terminal.cols,
-          rows: terminal.rows,
-        });
+        resizePane(terminal.cols, terminal.rows);
       } else {
-        terminal.resize(info.cols, calculateRemoteRows({ fallbackRows: info.rows }));
+        terminal.resize(ptyGridRef.current.cols, calculateRemoteRows({ fallbackRows: ptyGridRef.current.rows }));
       }
       terminal.refresh(0, Math.max(0, terminal.rows - 1));
       if (window.aiTerminal.isBrowser && host) {
@@ -1664,7 +1749,7 @@ function XtermPane({
         requestAnimationFrame(() => resetRemoteHorizontalPan(host));
       }
     });
-  }, [terminalFontSize, info.cols, info.id, info.rows]);
+  }, [terminalFontSize, ptyGrid, info.id, resizePane, ownsRemoteGeometry]);
 
   // PTY 字體偏好（Settings → appearance）套用到這個 xterm。字體改變 cell metrics，
   // 所以照 fontSize effect 的同一套序列：換 options → 清 texture atlas → rAF 內
@@ -1690,15 +1775,15 @@ function XtermPane({
         const host = hostRef.current;
         if (host) fitTerminalToHost(terminal, host);
         noteDesktopResizeSent(terminal.cols, terminal.rows);
-        void window.aiTerminal.resizeTerminal({ terminalId: info.id, cols: terminal.cols, rows: terminal.rows });
+        resizePane(terminal.cols, terminal.rows);
       } else {
-        terminal.resize(info.cols, calculateRemoteRows({ fallbackRows: info.rows }));
+        terminal.resize(ptyGridRef.current.cols, calculateRemoteRows({ fallbackRows: ptyGridRef.current.rows }));
       }
       terminal.refresh(0, Math.max(0, terminal.rows - 1));
     });
     });
     return () => { cancelled = true; };
-  }, [terminalFont, info.cols, info.id, info.rows]);
+  }, [terminalFont, ptyGrid, info.id, resizePane]);
 
   const { t } = useI18n();
 
@@ -1750,7 +1835,7 @@ function XtermPane({
     if (requireWindowFocus && !document.hasFocus()) return;
     // Mid-IME-composition ConPTY re-wrap would shove committed text sideways
     // (same guard as the ResizeObserver path); the compositionend heal below
-    // re-fits and re-sends unconditionally.
+    // re-sends through the same dedupe once the IME releases the viewport.
     if (composingRef.current) return;
     const terminal = terminalRef.current;
     const host = hostRef.current;
@@ -1764,8 +1849,8 @@ function XtermPane({
     })) return;
     lastSentGeometryRef.current = local;
     externalGeometryRef.current = local;
-    void window.aiTerminal.resizeTerminal({ terminalId: info.id, cols: local.cols, rows: local.rows });
-  }, [info.id]);
+    resizePane(local.cols, local.rows);
+  }, [resizePane]);
 
   // External resize notification (main push): another client resized the
   // shared PTY (a phone's rows-only claim). If the desktop owns the screen
@@ -1896,6 +1981,11 @@ function XtermPane({
       setSearchOpen(true);
       return;
     }
+    if (isRemotePane) {
+      setSearchVisibleOnly(true);
+      setSearchOpen(true);
+      return;
+    }
     const seq = ++searchOpenSeqRef.current;
     const carryQuery = searchQueryRef.current;
     const finish = (transcriptAvailable: boolean): void => {
@@ -1915,7 +2005,7 @@ function XtermPane({
     void window.aiTerminal.getTerminalTranscript(info.id)
       .then((result) => finish(result.status === "ready" && result.messages.length > 0))
       .catch(() => finish(false));
-  }, [info.id]);
+  }, [info.id, isRemotePane]);
 
   useEffect(() => {
     openPaneSearchRef.current = openPaneSearch;
@@ -1997,11 +2087,14 @@ function XtermPane({
     // a floor, so mobile never silently shrinks below the user's configured size.
     const configuredFontSize = terminalFontSizeRef.current;
     const initialFontSize = isMobileViewport
-      ? Math.max(configuredFontSize, fontSizeForViewport({
+      ? mobileFillFontSize({
+          configured: configuredFontSize,
           viewportHeight: host.clientHeight > 0 ? host.clientHeight : window.innerHeight,
-          rows: Math.max(1, info.rows),
+          rows: Math.max(1, ptyGridRef.current.rows),
           lineHeight: terminalLineHeight,
-        }))
+          onlyWhenShort: ownsRemoteGeometry,
+          fittedRows: fittedRowsRef.current,
+        })
       : configuredFontSize;
     const terminal = new Terminal({
       // F: the UnicodeGraphemesAddon + terminal.unicode.activeVersion API is
@@ -2141,7 +2234,7 @@ function XtermPane({
         if (!rows || rows.length === 0) return callback(undefined);
         const map = multiRowTextAndColumnMap(rows);
         const matches = findTerminalLinks(map.text, info.cwd);
-        const links: ILink[] = matches.map(({ kind, path, index, length }) => ({
+        const links: ILink[] = (isRemotePane ? matches.filter(({ kind }) => kind === "url") : matches).map(({ kind, path, index, length }) => ({
           text: map.text.slice(index, index + length),
           range: multiRowLinkRangeForMatch(map, index, length),
           activate: () => {
@@ -2158,7 +2251,7 @@ function XtermPane({
       },
     });
     const rememberInput = (data: string) => {
-      for (const char of Array.from(data)) {
+      for (const char of data) {
         if (char === "\r" || char === "\n" || char === "\x15") {
           pendingInputLengthRef.current = 0;
         } else if (char === "\x7f" || char === "\b") {
@@ -2176,7 +2269,10 @@ function XtermPane({
       rememberInput(data);
       // 送出（Enter）：把游標當下所在的那行在回捲歷史裡標起來（sun 版型）。
       if (data.includes("\r") || data.includes("\n")) typedLineRef.current?.markSubmitted();
-      void window.aiTerminal.writeTerminal({ terminalId: info.id, data }).catch(swallowIfTerminalGone);
+      // A direct key submission is only a fallback: OSC E+C promotes this turn.
+      // Multiline paste / TUI mouse reports must not invent conversation dots.
+      if (data === "\r" || data === "\n") turnRailRef.current?.markSubmitted();
+      writePaneInput(data);
     };
     // Selection-aware delete/replace (terminal-selection-edit.ts): translate
     // Backspace/Delete/printable over an input-line selection into arrow-key
@@ -2227,7 +2323,7 @@ function XtermPane({
         0,
         pendingInputLengthRef.current - plan.deletedChars + (typeof key === "object" ? 1 : 0),
       );
-      void window.aiTerminal.writeTerminal({ terminalId: info.id, data: plan.sequence }).catch(swallowIfTerminalGone);
+      writePaneInput(plan.sequence);
       return true;
     };
     const clearSelectedInput = () => {
@@ -2239,7 +2335,7 @@ function XtermPane({
         terminal.clearSelection();
         const blastLength = Math.max(pendingInputLengthRef.current, 512);
         pendingInputLengthRef.current = 0;
-        void window.aiTerminal.writeTerminal({ terminalId: info.id, data: "\b".repeat(Math.min(blastLength, 4096)) }).catch(swallowIfTerminalGone);
+        writePaneInput("\b".repeat(Math.min(blastLength, 4096)));
         return true;
       }
       if (applySelectionEdit("backspace")) return true;
@@ -2294,6 +2390,7 @@ function XtermPane({
         }
         const map = multiRowTextAndColumnMap(rows);
         for (const match of findTerminalLinks(map.text, info.cwd)) {
+          if (isRemotePane && match.kind !== "url") continue;
           const range = multiRowLinkRangeForMatch(map, match.index, match.length);
           for (let segRow = range.start.y - 1; segRow <= range.end.y - 1; segRow += 1) {
             if (segRow < topRow || segRow >= bottomRow) continue;
@@ -2310,12 +2407,21 @@ function XtermPane({
     };
     const uninstallLinkUnderlines = installLinkUnderlineOverlay(terminal, host, scanLinkSegments);
     typedLineRef.current = installTypedLineMarker(terminal, resolvedThemeRef.current.typedLine ?? null, echoCapture);
+    turnRailRef.current = installTerminalTurnRail(terminal, host);
     {
       const typedLine = typedLineRef.current;
       terminal.onWriteParsed(() => typedLine.scheduleScan());
       terminal.onScroll(() => typedLine.scheduleScan());
       terminal.onResize(() => typedLine.scheduleScan());
     }
+    // Expose the live xterm grid for diagnostics and real-browser e2e: the
+    // remote PTY must agree with what this viewer actually renders.
+    const publishGrid = (): void => {
+      host.dataset.xtermCols = String(terminal.cols);
+      host.dataset.xtermRows = String(terminal.rows);
+    };
+    publishGrid();
+    terminal.onResize(publishGrid);
     // AT-156: firewall NaN mouse coordinates from xterm's own wheel/touch path
     // too — without this they reach the PTY as literal "NaN" SGR bytes.
     installXtermMouseNaNGuard(terminal);
@@ -2348,7 +2454,7 @@ function XtermPane({
       if (!window.aiTerminal.isBrowser) {
         fitTerminalToHost(terminal, host);
         noteDesktopResizeSent(terminal.cols, terminal.rows);
-        void window.aiTerminal.resizeTerminal({ terminalId: info.id, cols: terminal.cols, rows: terminal.rows });
+        resizePane(terminal.cols, terminal.rows);
       }
       terminal.refresh(0, Math.max(0, terminal.rows - 1));
     });
@@ -2397,8 +2503,8 @@ function XtermPane({
     // absolute cursor coordinates for both columns and rows; fitting only rows
     // to a phone would corrupt their alternate-screen redraw after a run ends.
     const remoteResize = (): void => {
-      const rows = calculateRemoteRows({ fallbackRows: info.rows });
-      terminal.resize(info.cols, rows);
+      const rows = calculateRemoteRows({ fallbackRows: ptyGridRef.current.rows });
+      terminal.resize(ptyGridRef.current.cols, rows);
     };
     // Chromium can pan an overflow ancestor horizontally when xterm focuses its
     // hidden textarea. During structural recovery, reset immediately and once
@@ -2424,7 +2530,7 @@ function XtermPane({
     // see the typing input area" web/mobile regression.
     const scrollRemoteToBottom = (): void => {
       requestAnimationFrame(() => {
-        terminal.scrollToBottom();
+        scrollTerminalToBottomSafely(terminal);
         host.scrollTop = host.scrollHeight;
       });
     };
@@ -2452,7 +2558,7 @@ function XtermPane({
         if (window.matchMedia(MOBILE_LAYOUT_QUERY).matches) return;
         const fitHost = hostRef.current;
         if (!fitHost) return;
-        const context = measureRemoteFitContext(terminal, fitHost, info.cols, info.rows);
+        const context = measureRemoteFitContext(terminal, fitHost, ptyGridRef.current.cols, ptyGridRef.current.rows);
         if (!context) return;
         const currentSize = terminal.options.fontSize;
         if (!isPositiveFinite(currentSize)) return;
@@ -2472,7 +2578,7 @@ function XtermPane({
         if (window.matchMedia(MOBILE_LAYOUT_QUERY).matches) return;
         const fitHost = hostRef.current;
         if (!fitHost) return;
-        const context = measureRemoteFitContext(terminal, fitHost, info.cols, info.rows);
+        const context = measureRemoteFitContext(terminal, fitHost, ptyGridRef.current.cols, ptyGridRef.current.rows);
         if (!context) return;
         const currentSize = terminal.options.fontSize;
         if (!isPositiveFinite(currentSize)) return;
@@ -2505,16 +2611,23 @@ function XtermPane({
             fitTerminalToHost(terminal, host);
           } else {
             if (isMobileViewport && !pinchOverrideRef.current) {
-              terminal.options.fontSize = Math.max(terminalFontSizeRef.current, fontSizeForViewport({
+              terminal.options.fontSize = mobileFillFontSize({
+                configured: terminalFontSizeRef.current,
                 viewportHeight: host.clientHeight > 0 ? host.clientHeight : window.innerHeight,
-                rows: Math.max(1, info.rows),
+                rows: Math.max(1, ptyGridRef.current.rows),
                 lineHeight: terminalLineHeight,
-              }));
+                onlyWhenShort: ownsRemoteGeometry,
+                fittedRows: fittedRowsRef.current,
+              });
             }
             remoteResize();
           }
         },
         requestAuthoritativeReplay: (_replace, why) => {
+          if (isRemotePane && remoteMachineId && remoteTerminalId) {
+            void getRemoteApi()?.attachTerminal(remoteMachineId, remoteTerminalId).catch(() => undefined);
+            return;
+          }
           if (why === "manual-refresh" || why === "mobile-refresh" || why === "browser-visibility-return") {
             // Manual refresh and a browser returning from standby need a
             // fresh byte snapshot and renderer/addon stack. Resize-only
@@ -2666,68 +2779,31 @@ function XtermPane({
     let scrollFrameId: number | null = null;
     const scheduleScroll = (): void => {
       if (scrollFrameId !== null) return; // already scheduled
+      const viewportAnchor = terminal.buffer.active.viewportY;
       scrollFrameId = requestAnimationFrame(() => {
-        terminal.scrollToBottom();
-        if (!isDesktop) host.scrollTop = host.scrollHeight;
+        // An earlier PTY chunk must not undo a turn-rail jump or a user's
+        // deliberate scroll that happened before this frame ran.
+        if (terminal.buffer.active.viewportY === viewportAnchor) {
+          scrollTerminalToBottomSafely(terminal);
+          if (!isDesktop) host.scrollTop = host.scrollHeight;
+        }
         scrollFrameId = null;
       });
     };
-    // Coalesce rapid PTY chunks (e.g. a "thinking..." spinner redrawing many
-    // times a second) into one terminal.write() per animation frame. Each
-    // write forces a full re-parse/repaint (expensive on mobile WebViews);
-    // scheduleScroll above only throttled the scroll half of this pipeline.
-    // Hidden-window guard: rAF is FROZEN while the page is backgrounded, so a
-    // pure-rAF schedule accumulates chunks for the whole standby and lands
-    // them as one giant write on wake (the long-idle freeze). While hidden we
-    // coalesce on a timer instead, and a size cap forces an immediate flush
-    // under any flood, hidden or not.
-    // (string.length = UTF-16 code units: this counts CHARS, not bytes.)
-    const MAX_PENDING_WRITE_CHARS = 256 * 1024;
-    let pendingWriteChunks: string[] = [];
-    let pendingWriteChars = 0;
-    let writeFrameId: number | null = null;
-    let writeTimerId: ReturnType<typeof setTimeout> | null = null;
-    const flushPendingWrites = (): void => {
-      writeFrameId = null;
-      if (writeTimerId !== null) {
-        clearTimeout(writeTimerId);
-        writeTimerId = null;
-      }
-      if (pendingWriteChunks.length === 0) return;
+    // The native PTY batcher already bounds desktop event frequency. Forward
+    // each delivered chunk to xterm's own ordered write queue immediately; an
+    // additional renderer rAF/timer here adds up to a whole frame to key echo.
+    // Scrolling remains rAF-coalesced independently of parsing the bytes.
+    const writeDesktop = (data: string): void => {
       const buf = terminal.buffer.active;
       const wasAtBottom = buf.viewportY >= buf.baseY - 1;
-      const chunk = pendingWriteChunks.join("");
-      pendingWriteChunks = [];
-      pendingWriteChars = 0;
-      terminal.write(renderData(chunk), () => {
+      terminal.write(renderData(data), () => {
         if (wasAtBottom) scheduleScroll();
       });
     };
-    const scheduleWrite = (data: string): void => {
-      pendingWriteChunks.push(data);
-      pendingWriteChars += data.length;
-      if (pendingWriteChars >= MAX_PENDING_WRITE_CHARS) {
-        if (writeFrameId !== null) {
-          cancelAnimationFrame(writeFrameId);
-          writeFrameId = null;
-        }
-        flushPendingWrites();
-        return;
-      }
-      if (writeFrameId !== null || writeTimerId !== null) return;
-      if (document.hidden) {
-        writeTimerId = setTimeout(() => {
-          writeTimerId = null;
-          flushPendingWrites();
-        }, 50);
-      } else {
-        writeFrameId = requestAnimationFrame(flushPendingWrites);
-      }
-    };
-    // Remote (browser/mobile): coalesce chunks via a 48ms quiet-window batcher
-    // instead of rAF. Mobile WebViews throttle rAF when backgrounded and paint
-    // per-write is expensive; the quiet window yields one write per spinner tick.
-    // Desktop keeps scheduleWrite (rAF, tied to display refresh).
+    // Remote (browser/mobile): coalesce chunks via a 48ms quiet-window batcher.
+    // Mobile WebViews throttle rAF when backgrounded and paint per-write is
+    // expensive; the quiet window yields one write per spinner tick.
     const createRemoteBatcher = () => createTerminalStreamBatcher((chunk) => {
       const buf = terminal.buffer.active;
       const wasAtBottom = buf.viewportY >= buf.baseY - 1;
@@ -2744,7 +2820,7 @@ function XtermPane({
       if (!initialWritten) {
         initialWritten = true;
         if (renderedSnapshot) {
-          terminal.write(renderData(renderedSnapshot), () => {
+          terminal.write(withTerminalInputSafetyReset(renderData(renderedSnapshot)), () => {
             if (!isDesktop) {
               scrollRemoteToBottom();
               settleRemoteHorizontalPan();
@@ -2766,25 +2842,17 @@ function XtermPane({
       if (isDesktop) fitTerminalToHost(terminal, host);
       else remoteResize();
 
-      if (writeFrameId !== null) {
-        cancelAnimationFrame(writeFrameId);
-        writeFrameId = null;
-      }
-      if (writeTimerId !== null) {
-        clearTimeout(writeTimerId);
-        writeTimerId = null;
-      }
-      pendingWriteChunks = [];
-      pendingWriteChars = 0;
       remoteBatcher?.dispose();
       remoteBatcher = isDesktop ? null : createRemoteBatcher();
-      terminal.reset();
       lightAnsiNormalizer.reset();
-      terminal.write("\x1b[0m" + renderData(renderedSnapshot), () => {
+      void replaceTerminalBuffer(terminal, "\x1b[0m" + renderData(renderedSnapshot), () => {
+        turnRailRef.current?.reset();
+      }).then(() => {
+        if (disposed) return;
         if (wasAtBottom) {
           scrollRemoteToBottom();
         } else if (distanceFromBottom > 0) {
-          terminal.scrollLines(-distanceFromBottom);
+          scrollTerminalLinesSafely(terminal, -distanceFromBottom);
         }
         terminal.refresh(0, Math.max(0, terminal.rows - 1));
         settleRemoteHorizontalPan();
@@ -2792,13 +2860,23 @@ function XtermPane({
     };
     applyAuthoritativeSnapshotRef.current = applySnapshot;
 
-    const offData = window.aiTerminal.onTerminalData((payload) => {
+    let detectedOutputModel: string | null = null;
+    const handleTerminalData = (payload: {
+      terminalId: string;
+      data: string;
+      revision: number;
+      replace?: boolean;
+      force?: boolean;
+    }): void => {
       if (payload.terminalId !== info.id) return;
       if (info.isAgent) onActivity(info.id);
       // Detect LLM name from terminal output for non-agent shells too.
-      if (!detectedModel) {
+      if (!detectedOutputModel) {
         const m = payload.data.match(/(?:Claude Code|Codex|Claude|Gemini|GPT|Copilot|Cursor|Windsurf|Cline|Aider|Codeium|Replit|Cursor AI|Claude Desktop)/i);
-        if (m) setDetectedModel(m[0]);
+        if (m) {
+          detectedOutputModel = m[0];
+          setDetectedModel(m[0]);
+        }
       }
       // Parse ANSI title escapes: \x1b]0;TITLE\x07. PTY chunks may split an
       // escape sequence, so keep only the unfinished tail for the next chunk.
@@ -2836,12 +2914,23 @@ function XtermPane({
         // Pin-to-bottom: if the user's viewport is at (or near) the bottom,
         // scroll to bottom after writing so new output is visible. If the
         // user has scrolled up, preserve their position (don't yank them down).
-        // Batched via scheduleWrite so a fast-redrawing spinner coalesces
-        // into one write+scroll per frame instead of one per IPC chunk.
-        if (isDesktop) scheduleWrite(live.data);
+        // Desktop bytes enter xterm without a scheduler; only its viewport
+        // scroll is frame-coalesced. Remote clients retain their quiet batcher.
+        if (isDesktop) writeDesktop(live.data);
         else remoteBatcher?.push(live.data);
       }
-    });
+    };
+    let remoteRevision = 0;
+    const offData = isRemotePane && remoteMachineId && remoteTerminalId
+      ? subscribeRemoteTerminalOutput(remoteMachineId, remoteTerminalId, (event) => {
+        if (event.machineId !== remoteMachineId || event.terminalId !== remoteTerminalId) return;
+        remoteRevision += 1;
+        handleTerminalData({
+          terminalId: info.id,
+          ...remoteOutputForXterm(event, remoteRevision),
+        });
+      })
+      : window.aiTerminal.onTerminalData(handleTerminalData);
     if (!isDesktop) {
       writeInitialOnce();
       requestAnimationFrame(() => {
@@ -2870,7 +2959,7 @@ function XtermPane({
       // writing the user's `next`; only the applied font is clamped.
       const fitted = isDesktop || window.matchMedia(MOBILE_LAYOUT_QUERY).matches
         ? null
-        : remoteFitTargetFor(terminal, host, info.cols, info.rows, next);
+        : remoteFitTargetFor(terminal, host, ptyGridRef.current.cols, ptyGridRef.current.rows, next);
       pendingFontSizeRef.current = next;
       terminal.options.fontSize = fitted !== null && fitted < next ? fitted : next;
       clearSharedTextureAtlas();
@@ -2887,11 +2976,7 @@ function XtermPane({
         // the canvas work because the IPC is the expensive part.
         if (isDesktop) {
           noteDesktopResizeSent(terminal.cols, terminal.rows);
-          void window.aiTerminal.resizeTerminal({
-            terminalId: info.id,
-            cols: terminal.cols,
-            rows: terminal.rows,
-          });
+          resizePane(terminal.cols, terminal.rows);
         }
         const store = useAppStore.getState();
         const settings = store.settings;
@@ -3091,7 +3176,7 @@ function XtermPane({
         terminal.input(`${prefix}${capped < 0 ? "A" : "B"}`.repeat(Math.abs(capped)), true);
         return;
       }
-      terminal.scrollLines(mapped.lines);
+      scrollTerminalLinesSafely(terminal, mapped.lines);
     };
     // passive:false is mandatory because ctrl+wheel and linear scrolling both
     // preventDefault(); otherwise Chromium page-zoom or native scrolling runs.
@@ -3141,7 +3226,7 @@ function XtermPane({
       );
       if (!seq) return;
       event.preventDefault();
-      void window.aiTerminal.writeTerminal({ terminalId: info.id, data: seq }).catch(swallowIfTerminalGone);
+      writePaneInput(seq);
     };
     host.addEventListener("click", onClickMoveCaret);
     // Plain drag selects text even inside mouse-tracking TUIs (Claude Code /
@@ -3195,11 +3280,7 @@ function XtermPane({
       if (isDesktop && !composingRef.current) {
         resizeTimer = setTimeout(() => {
           noteDesktopResizeSent(terminal.cols, terminal.rows);
-          void window.aiTerminal.resizeTerminal({
-            terminalId: info.id,
-            cols: terminal.cols,
-            rows: terminal.rows,
-          });
+          resizePane(terminal.cols, terminal.rows);
           // ponytail: after the PTY adopts the new geometry, re-sync the canvas
           // via the coalesced recovery pipeline (design §5/§6). planRecovery's
           // request-authoritative-replay step calls refreshTerminal (replace:true)
@@ -3260,20 +3341,20 @@ function XtermPane({
       justComposedRef.current = true;
       composeAnchorRef.current = null;
       endImeLayoutLock();
-      // Heal a dropped geometry sync: the ResizeObserver skips the backend PTY
-      // resize while composing (ConPTY's re-wrap would shove committed text
-      // mid-composition), and nothing re-sent it afterwards — so if the tile
-      // resized mid-composition, xterm and ConPTY held different rows/cols
-      // until the next window resize (mismatched repaint / dead bottom row).
-      // Re-fit + re-send once composition ends; idempotent when nothing moved.
+      // The ResizeObserver keeps xterm fitted during composition but skips the
+      // backend resize. Once the IME commits, re-send only if that local grid or
+      // an external owner's grid actually diverged. Ordinary IME commits must
+      // not trigger layout reads, a ConPTY resize thread, or dock-state writes.
       if (isDesktop) {
-        fitTerminalToHost(terminal, host);
-        noteDesktopResizeSent(terminal.cols, terminal.rows);
-        void window.aiTerminal.resizeTerminal({
-          terminalId: info.id,
-          cols: terminal.cols,
-          rows: terminal.rows,
-        });
+        const local = { cols: terminal.cols, rows: terminal.rows };
+        if (shouldSendTerminalResize({
+          lastSent: lastSentGeometryRef.current,
+          local,
+          external: externalGeometryRef.current,
+        })) {
+          noteDesktopResizeSent(local.cols, local.rows);
+          resizePane(local.cols, local.rows);
+        }
       }
       const committed = event.data ?? "";
       // #94: arm the content-matched echo suppression for the whole tail.
@@ -3399,12 +3480,7 @@ function XtermPane({
       event.preventDefault();
       event.stopImmediatePropagation();
       void saveAttachmentRef.current(new File([file], `terminal-paste-${Date.now()}.png`, { type: file.type }))
-        .then((attachment) =>
-          window.aiTerminal.writeTerminal({
-            terminalId: info.id,
-            data: quoteTerminalPath(attachment.localPath, info.profile),
-          }),
-        )
+        .then((attachment) => writePaneInput(quoteTerminalPath(attachment.localPath, info.profile)))
         .catch(swallowIfTerminalGone);
     };
     // --- Mobile live-gesture split: swipe = scroll, tap = type ---------------
@@ -3746,8 +3822,6 @@ function XtermPane({
       if (justComposedClearTimer !== null) clearTimeout(justComposedClearTimer);
       if (resizeTimer) clearTimeout(resizeTimer);
       if (scrollFrameId !== null) cancelAnimationFrame(scrollFrameId);
-      if (writeFrameId !== null) cancelAnimationFrame(writeFrameId);
-      if (writeTimerId !== null) clearTimeout(writeTimerId);
       if (remotePanResetFrame !== null) cancelAnimationFrame(remotePanResetFrame);
       remoteBatcher?.dispose();
       applyAuthoritativeSnapshotRef.current = null;
@@ -3780,6 +3854,8 @@ function XtermPane({
       serializeRef.current = null;
       typedLineRef.current?.dispose();
       typedLineRef.current = null;
+      turnRailRef.current?.dispose();
+      turnRailRef.current = null;
       fontLoadCleanupRef.current?.();
       fontLoadCleanupRef.current = null;
       // Remote fit schedulers: cancel in-flight frames and drop the published
@@ -3797,17 +3873,20 @@ function XtermPane({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConversationId, engineGeneration, info.id, info.isAgent, info.profile, onActivity]);
 
-  // Browser/mobile refit on any broadcast geometry change — they keep their own
-  // fit() width (a wide desktop size would overflow a phone), so this just
-  // re-measures their container. Desktop no longer follows the shared global at
+  // Browser/mobile follow any broadcast geometry change of their PTY 1:1 (the
+  // phone's own geometry claim below is what makes that grid fit it). Desktop no longer follows the shared global at
   // all: each tile owns its width via its own ResizeObserver + fit + per-PTY
   // resize, so forcing the global here was what garbled differently-sized (or
   // restart-stale) tiles.
   useEffect(() => {
     if (!window.aiTerminal.isBrowser) return;
     const terminal = terminalRef.current;
-    const fit = fitRef.current;
-    if (terminal) terminal.resize(info.cols, fit?.proposeDimensions()?.rows ?? info.rows);
+    // Mirror the PTY grid 1:1. Fitting only the rows to this viewer (the old
+    // FitAddon rows proposal) let the phone xterm disagree with the PTY;
+    // a bottom-pinned TUI (Claude Code behind ConPTY) addresses rows
+    // absolutely, so its prompt/status block landed on the wrong rows and left
+    // stacked copies behind (2026-11-30 phone report).
+    if (terminal) terminal.resize(ptyGrid.cols, ptyGrid.rows);
     // The host grid changed (cols/rows broadcast) — re-run the remote fit so a
     // smaller pane still holds the whole grid without clipping or h-scroll.
     remoteFitRef.current?.();
@@ -3816,45 +3895,66 @@ function XtermPane({
       resetRemoteHorizontalPan(host);
       requestAnimationFrame(() => resetRemoteHorizontalPan(host));
     }
-  }, [ptyCols, ptyRows, info.cols, info.rows]);
+  }, [ptyCols, ptyRows, ptyGrid]);
 
-  // AT-158: a phone mirroring a small desktop tile's PTY ends with a canvas
-  // that stops short of the screen bottom (the desktop wrote ptyRows for its
-  // tile, not for a tall phone). Web clients may NOT call resizeTerminal
-  // (browser-api no-ops it), so the phone instead sends a rows-only geometry
-  // INTENT — main performs the real ConPTY resize and broadcasts the truth.
-  // Columns stay at the PTY's width (wide-grid horizontal pan guarantee), and
-  // desktop tiles reclaim the rows on their next fit, same as any re-layout.
+  // AT-158 / 2026-11-30: a phone fits the PTY it shows to its own pane, cols
+  // AND rows, so a bottom-pinned TUI (Claude Code) draws its prompt and status
+  // line on rows the phone shows, with no right-edge clipping. The phone xterm
+  // always mirrors the PTY grid (effect above); this only asks for a new grid.
+  //
+  // - Local PTYs: web clients may NOT call resizeTerminal (browser-api no-ops
+  //   it), so the phone sends a geometry INTENT. Main applies it unless the
+  //   desktop window is visible+focused and owns another grid for this
+  //   terminal (src-tauri pty_geometry); then the phone keeps mirroring the
+  //   desktop grid and pans. The desktop re-asserts on focus return.
+  // - Daemon-owned remote PTYs: the phone owns the PTY (there is no desktop
+  //   tile for it in this ledger, and main has no PTY under the renderer-only
+  //   "remote:" key), so it resizes the remote PTY directly; the tab adopts
+  //   the grid once the daemon accepts it.
+  //
+  // Claims fire only on THIS viewer's own triggers (layout, rotation, wake,
+  // composer close) — never because the PTY grid changed. Re-claiming on every
+  // broadcast made a phone and a focused desktop resize the PTY back and forth
+  // and every flip repainted the TUI at another size.
   useEffect(() => {
     if (!isActive) return;
     if (!window.aiTerminal.isBrowser) return;
     if (!window.matchMedia(MOBILE_LAYOUT_QUERY).matches) return;
-    if (typeof window.aiTerminal.requestTerminalGeometry !== "function") return; // older server during rollout
+    if (isRemotePane && isDesktopRemotePane) return;
+    if (!isRemotePane && typeof window.aiTerminal.requestTerminalGeometry !== "function") return; // older server during rollout
     let timer: ReturnType<typeof setTimeout> | null = null;
     const claim = (): void => {
-      // Composer open = soft keyboard up: don't shrink the shared ConPTY rows
-      // mid-typing (Codex re-lays-out under the replay). Re-claim once on close.
+      // Composer open = soft keyboard up: don't shrink the PTY rows mid-typing
+      // (Codex re-lays-out under the replay). Re-claim once on close.
       if (mobileInputController.isOpenFor(info.id)) return;
-      const terminal = terminalRef.current;
-      const host = hostRef.current;
-      if (!terminal || !host || host.clientHeight <= 0) {
-        // First mount / pane reopen can run before layout settles. No polling:
-        // the host ResizeObserver below re-fires claim exactly when the pane
-        // gains a measurable height (also covers hidden -> shown), and a
-        // display:none pane never observes a size change, so nothing spins.
-        return;
-      }
-      const cellHeight = readTerminalCellMetrics(terminal)?.height
-        || ((terminal.options.fontSize ?? 14) * TERMINAL_TYPOGRAPHY.mobileLineHeight);
-      if (!(cellHeight > 0)) return;
-      const desired = Math.max(8, Math.min(160, Math.floor(host.clientHeight / cellHeight)));
-      if (Math.abs(desired - info.rows) < 2) return;
-      // Reclaim supersedes a pending one — otherwise an overlapping wake/resize
-      // pair fires two geometry intents with stale measurements.
+      // First mount / pane reopen can run before layout settles. No polling:
+      // the host ResizeObserver below re-fires claim exactly when the pane
+      // gains a measurable height (also covers hidden -> shown), and a
+      // display:none pane never observes a size change, so nothing spins.
+      if ((hostRef.current?.clientHeight ?? 0) <= 0) return;
+      // Measure when the debounce fires, not now: a claim triggered by the
+      // composer closing would otherwise read the host while the composer is
+      // still laid out and shrink the PTY under the next command. A newer
+      // trigger supersedes a pending one.
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        void window.aiTerminal.requestTerminalGeometry({ terminalId: info.id, cols: info.cols, rows: desired }).catch(() => undefined);
+        const liveTerminal = terminalRef.current;
+        const liveHost = hostRef.current;
+        if (!liveTerminal || !liveHost || liveHost.clientHeight <= 0) return;
+        if (mobileInputController.isOpenFor(info.id)) return;
+        // Measure at the configured font, not the live one: a short desktop
+        // grid is shown with a grown font (mobileFillFontSize), and measuring
+        // that would claim fewer rows each time (a ratchet).
+        const grid = proposeTerminalGridForHost(liveTerminal, liveHost, terminalFontSizeRef.current);
+        if (grid) fittedRowsRef.current = grid.rows;
+        const current = ptyGridRef.current;
+        if (!grid || (grid.cols === current.cols && grid.rows === current.rows)) return;
+        if (isRemotePane) {
+          void resizeRemoteTerminalTab(info.id, grid).catch(() => undefined);
+        } else {
+          void window.aiTerminal.requestTerminalGeometry({ terminalId: info.id, cols: grid.cols, rows: grid.rows }).catch(() => undefined);
+        }
       }, 250);
     };
     const claimOnWake = (): void => {
@@ -3890,7 +3990,7 @@ function XtermPane({
       document.removeEventListener("visibilitychange", claimOnWake);
       unsubscribeComposer();
     };
-  }, [isActive, info.id, info.cols, info.rows]);
+  }, [isActive, info.id, isRemotePane, isDesktopRemotePane]);
 
   useEffect(() => {
     lightBackgroundRef.current = resolvedTheme.isLight;
@@ -3948,6 +4048,7 @@ function XtermPane({
     isAttentionState(ptyState) ? "attention-ring" : "",
     ptyState === "running" ? "pty-running" : "",
     ptyState === "done" ? "pty-done" : "",
+    isRemotePane ? "remote-machine-pane" : "",
   ].filter(Boolean).join(" ");
 
   const attentionLabel = isAttentionState(ptyState)
@@ -3986,7 +4087,8 @@ function XtermPane({
   const officialRainbow =
     info.isAgent &&
     (info.agentProfile === "claude-official" || info.agentProfile === "codex-official"
-      || info.agentProfile === "codex-team");
+      || info.agentProfile === "codex-team" || info.agentProfile === "agy"
+      || Boolean(info.agentProfile?.startsWith("agy-")));
   // claude-team (maintainer 2026-09-26): the lead is the real paid Claude, so it
   // wears the paid rainbow too — as a filled badge (rainbow background, white
   // text) so it never reads like the grey Agent API auto-window pill.
@@ -4140,7 +4242,9 @@ function XtermPane({
       data-action-trigger="pointerdown"
       className={frameClass}
       data-terminal-id={info.id}
+      data-remote-machine-id={remote?.machineId}
       data-label-group={info.label?.group ?? undefined}
+      style={remote ? { "--remote-machine-color": remote.color } as React.CSSProperties : undefined}
       onPointerUp={() => onActivate(info.id)}
       onPointerDown={(event) => {
         // Release any stale pointer capture so the subsequent focus() in the
@@ -4166,7 +4270,7 @@ function XtermPane({
           header plain (single-pane layout has nothing to reorder). */}
       <header
         className={info.ownedByAgentApi ? "xterm-header-agent-driven" : undefined}
-        draggable={!isMobileLayout}
+        draggable={!isMobileLayout && !isRemotePane}
         data-action-id="terminal.header.exclusive-toggle"
         data-action-trigger="dblclick"
         onDragStart={(event) => {
@@ -4186,7 +4290,7 @@ function XtermPane({
           // Desktop only. The pane reader overlay and the dock-level reading
           // mode are layouts solo would sit under invisibly — reading mode
           // suspends solo the same way (app-store toggleReadingMode).
-          if (isMobileLayout || readingModeActive || readerOpen) return;
+          if (isMobileLayout || isRemotePane || readingModeActive || readerOpen) return;
           // Maximize needs more than one tile; maximize-with-one is a no-op.
           // A second double-click on the already-exclusive pane restores the grid.
           if (layoutTileCount <= 1 && exclusiveTerminalId !== info.id) return;
@@ -4257,6 +4361,11 @@ function XtermPane({
             {t("dock.rendererDegraded.label")}
           </button>
         )}
+        {remote && (
+          <span className="remote-pane-machine-badge" title={remote.machineName}>
+            <span aria-hidden="true" />{remote.machineName}{remote.isDesktop ? ` · ${t("remote.terminal.desktop")}` : ""}
+          </span>
+        )}
         <span className="xterm-header-identity">
           <span className="xterm-agent-label" title={[displayTitle, info.cwd, modelLabel, info.agentHandle ? `@${info.agentHandle}` : ""].filter(Boolean).join(" — ")}>
             {displayTitle || info.cwd?.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || "shell"}
@@ -4304,7 +4413,7 @@ function XtermPane({
             )}
           </button>
         )}
-        {!isMobileLayout && (
+        {!isMobileLayout && !isRemotePane && (
         <button
           data-action-id="terminal.clean-view.toggle"
           type="button"
@@ -4328,7 +4437,7 @@ function XtermPane({
           {terminalReaderController.isOpenFor(info.id) ? <EyeOff size={18} /> : <Eye size={18} />}
         </button>
         )}
-        {!isMobileLayout && (
+        {!isMobileLayout && !isRemotePane && (
           <input
             data-action-id="terminal.attach.change"
             ref={attachInputRef}
@@ -4342,7 +4451,7 @@ function XtermPane({
             }}
           />
         )}
-        {!isMobileLayout && (
+        {!isMobileLayout && !isRemotePane && (
           <button
             ref={headerMenuButtonRef}
             data-action-id="terminal.header.more"
@@ -4378,7 +4487,10 @@ function XtermPane({
         </button>
         )}
       </header>
-      {!isMobileLayout && headerMenuOpen && (
+      {remote && (
+        <RemoteTerminalStatusBanner state={remote.state} machineName={remote.machineName} onOpenNew={remote.onOpenNew} isDesktop={remote.isDesktop === true} />
+      )}
+      {!isMobileLayout && !isRemotePane && headerMenuOpen && (
         <div
           ref={headerMenuRef}
           className="xterm-header-menu"
@@ -4431,7 +4543,16 @@ function XtermPane({
             onClick={(event) => {
               event.stopPropagation();
               onActivate(info.id);
-              attachInputRef.current?.click();
+              const nativePicker = window.aiTerminal.pickAttachmentFiles;
+              if (nativePicker) {
+                void nativePicker()
+                  .then((paths) => attachPathsToTerminal(paths, info.id, info.profile))
+                  .catch((reason: unknown) => {
+                    useAppStore.getState().setError(reason instanceof Error ? reason.message : String(reason));
+                  });
+              } else {
+                attachInputRef.current?.click();
+              }
             }}
           >
             <Paperclip size={16} />
@@ -4604,11 +4725,11 @@ function XtermPane({
         </div>
       )}
       <div
-        className={window.aiTerminal.isBrowser ? "xterm-host xterm-host-remote" : "xterm-host"}
+        className={window.aiTerminal.isBrowser && !isRemotePane ? "xterm-host xterm-host-remote" : "xterm-host"}
         ref={hostRef}
       />
-      <VoiceCompositionOverlay terminalId={info.id} />
-      <TerminalReaderOverlay terminalId={info.id} active={isActive} getRawText={captureRawText} ptyState={ptyState} />
+      {!isRemotePane && <VoiceCompositionOverlay terminalId={info.id} />}
+      {!isRemotePane && <TerminalReaderOverlay terminalId={info.id} active={isActive} getRawText={captureRawText} ptyState={ptyState} />}
       {searchOpen && isActive && (
         <div
           data-action-id="terminal.search.consume"

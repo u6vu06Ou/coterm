@@ -27,6 +27,15 @@ vi.mock("../../src/renderer/src/store/app-store", () => ({
   ),
 }));
 
+vi.mock("../../src/renderer/src/remote/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/renderer/src/remote/store")>();
+  const useCurrentRemoteStore = Object.assign(
+    (selector: (state: ReturnType<typeof actual.useRemoteStore.getState>) => unknown) => selector(actual.useRemoteStore.getState()),
+    actual.useRemoteStore,
+  );
+  return { ...actual, useRemoteStore: useCurrentRemoteStore };
+});
+
 // Mock useI18n to return a translator that echoes the key (so we can assert
 // which keys are consumed) and a fixed locale.
 vi.mock("../../src/renderer/src/i18n", () => ({
@@ -61,6 +70,7 @@ vi.mock("../../src/renderer/src/components/topbar-logic", async () => {
 });
 
 import { TopBar } from "../../src/renderer/src/components/TopBar";
+import { resetRemoteStore, useRemoteStore } from "../../src/renderer/src/remote/store";
 
 const T1 = "11111111-1111-4111-8111-111111111111";
 
@@ -78,6 +88,7 @@ beforeAll(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetRemoteStore();
   // Reset store to baseline.
   storeState.dockLayout = { tiles: [], selectedTerminalId: null, exclusiveTerminalId: null, rows: [], cols: [], ptyCols: 100, ptyRows: 28 };
   storeState.ptyStates = {};
@@ -159,6 +170,22 @@ describe("TopBar mobile render — keyboard input overlay", () => {
     // button + FLEET row) is present and enabled.
     expect(html).toContain('data-action-id="topbar.mobile.keys.toggle"');
     expect(html).not.toContain('data-action-id="topbar.mobile.keys.toggle"[^>]*disabled');
+  });
+
+  it("keeps a selected remote pane visible in the mobile PTY switcher", () => {
+    setMobileMatchMedia();
+    useRemoteStore.setState({
+      selectedKey: "remote:server-a:phone-1",
+      tabs: [{
+        key: "remote:server-a:phone-1", machineId: "server-a", terminalId: "phone-1",
+        title: "bash", machineName: "My Server", color: "#7aa2ff", desktop: false,
+        cols: 80, rows: 24, state: "attached", exitCode: null, startedAt: "2026-11-27T00:00:00Z",
+      }],
+    });
+    const html = renderToStaticMarkup(React.createElement(TopBar));
+    expect(html).toContain("mobile-menu-pty-label");
+    expect(html).toContain(">My Server</span>");
+    expect(html).toContain('data-action-id="topbar.mobile.keys.toggle"');
   });
 
   it("mobile Enter button is disabled when there is no active terminal", () => {

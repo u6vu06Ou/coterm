@@ -205,20 +205,20 @@ describe("hot model registry", () => {
       // model name lives and grouping/probing/launchers must read one value.
       const withoutSpec = (options: AgentOption[]) => options.map(({ codex: _codex, ...rest }) => rest);
       expect(withoutSpec(deriveAgentOptions(undefined))).toEqual(withoutSpec([...BUILTIN_AGENT_OPTIONS]));
-      expect(deriveAgentOptions({})).toHaveLength(12);
+      expect(deriveAgentOptions({})).toHaveLength(20);
       const derived = deriveAgentOptions(undefined);
       expect(derived.find((option) => option.id === "codex-local-main")?.codex?.model).toBe("my-glm-flash");
-      expect(derived.find((option) => option.id === "codex-local-max")?.codex?.model).toBe("my-glm-max");
+      expect(derived.find((option) => option.id === "codex-local-kimi")?.codex?.model).toBe("my-kimi");
       expect(derived.find((option) => option.id === "claude-local-main")?.codex).toBeUndefined();
     });
 
     it("appends a custom profile with label/model/local and keeps built-ins", () => {
       const options = deriveAgentOptions({
-        "claude-hotprobe": { local: true, label: "Hot Probe", model: "hot-model-x", env: {} },
+        "claude-hotprobe": { local: true, label: "Hot Probe", model: "my-qwen-flash", env: {} },
       });
       const probe = options.find((option) => option.id === "claude-hotprobe");
-      expect(probe).toMatchObject({ label: "Hot Probe", model: "hot-model-x", local: true, harness: "claude" });
-      expect(options).toHaveLength(13);
+      expect(probe).toMatchObject({ label: "Hot Probe", model: "my-qwen-flash", local: true, harness: "claude" });
+      expect(options).toHaveLength(21);
       expect(options.map((option) => option.id)).toContain("claude-local-main");
     });
 
@@ -231,27 +231,50 @@ describe("hot model registry", () => {
         model: "glm-hot",
         local: true,
       });
-      expect(options).toHaveLength(12);
+      expect(options).toHaveLength(20);
     });
 
     it("keeps the picker DOM order stable (e2e contract)", () => {
-      expect(pickerOptionOrder(deriveAgentOptions()).map((option) => option.id)).toEqual([
-        "claude-local-main",
-        "claude-local-long2",
-        "claude-local-freeform",
-        "codex-local-main",
-        "codex-local-long2",
-        "codex-local-max",
-        "gemini",
+      const visible = pickerOptionOrder(deriveAgentOptions());
+      expect(visible.map((option) => option.id)).toEqual([
         "claude-official",
         "codex-official",
         "codex-team",
+        "agy",
+        "agy-gemini-neon",
+        "agy-gemini-carbon",
+        "agy-gemini-hydrogen",
+        "agy-claude-opus",
+        "agy-claude-sonnet",
+        "claude-local-main",
+        "claude-local-long2",
+        "claude-local-freeform",
+        "claude-local-kimi",
+        "claude-local-deepseek",
+        "codex-local-main",
+        "codex-local-long2",
+        "codex-local-kimi",
+        "codex-local-deepseek",
       ]);
+      expect(new Set(visible.map((option) => option.id)).size).toBe(visible.length);
+      expect(visible.slice(0, 9).every((option) => !option.local)).toBe(true);
+      expect(visible.slice(9).every((option) => option.local)).toBe(true);
+    });
+
+    it("hides dead default-proxy profiles without hiding a custom external route", () => {
+      const options = deriveAgentOptions({
+        "claude-old-glm": { local: true, model: "my-glm-flash", env: {} },
+        "codex-old-max": { local: true, model: "my-glm-max", env: {} },
+        "claude-direct": { local: true, model: "direct-free-model", baseUrl: "https://free.example/v1", env: {} },
+      });
+      expect(options.find((option) => option.id === "claude-old-glm")?.hidden).toBe(true);
+      expect(options.find((option) => option.id === "codex-old-max")?.hidden).toBe(true);
+      expect(options.find((option) => option.id === "claude-direct")?.hidden).not.toBe(true);
     });
 
     it("drops empty groups and slots a paid custom profile into PAID", () => {
       const groups = freeAgentGroups([...BUILTIN_AGENT_OPTIONS]);
-      expect(groups.map((group) => group.group)).toEqual(["claude", "codex", "other"]);
+      expect(groups.map((group) => group.group)).toEqual(["claude", "codex"]);
       const withPaidCustom = deriveAgentOptions({ "claude-paidx": { local: false, label: "Paid X", env: {} } });
       expect(freeAgentGroups(withPaidCustom).flatMap((group) => group.agents.map((a) => a.id)))
         .not.toContain("claude-paidx");
@@ -420,19 +443,19 @@ describe("hot model registry", () => {
       },
     });
     const plainCodexTable = buildActiveProfiles({
-      "codex-myx": { local: true, model: "my-x-model", label: "My X", env: {} },
+      "codex-myx": { local: true, model: "my-qwen-flash", label: "My X", env: {} },
     });
 
     it("(a) a custom codex profile registers and appears in the picker's codex column", () => {
       const options = deriveAgentOptions({
-        "codex-myx": { local: true, label: "My X", model: "my-x-model", env: {} },
+        "codex-myx": { local: true, label: "My X", model: "my-qwen-flash", env: {} },
       });
       const probe = options.find((option) => option.id === "codex-myx");
       expect(probe).toMatchObject({ harness: "codex", local: true, label: "My X" });
       // Attached spec is secrets-free and derived from the id/entry.
       expect(probe?.codex).toMatchObject({
         provider: "myx",
-        model: "my-x-model",
+        model: "my-qwen-flash",
         providerName: "My X",
         envKey: "MYX_API_KEY",
         home: "private",
@@ -557,7 +580,7 @@ describe("hot model registry", () => {
           profileTable: plainCodexTable,
         });
         const content = readFileSync(join(userData, "agent-launchers", "codex-myx.ps1"), "utf8");
-        expect(content).toContain("codex-homes\\codex-myx");
+        expect(content).toContain(join("codex-homes", "codex-myx"));
         expect(content).toContain("$env:MYX_API_KEY='coterm-local-dev'");
         expect(content).toContain("'model_provider=\"myx\"'");
         expect(supportedAgentProfilesFor(plainCodexTable)).toContain("codex-myx");

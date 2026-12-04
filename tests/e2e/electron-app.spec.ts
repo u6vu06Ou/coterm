@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { AppDatabase } from "../../src/main/storage/database";
 import { Repository } from "../../src/main/storage/repository";
+import { openSettingsTab } from "./helpers/settings-tabs";
 
 const require = createRequire(import.meta.url);
 const electronPath = require("electron") as string;
@@ -563,20 +564,10 @@ test("packaged app loads ASAR resources and native ConPTY", async () => {
     // my-legacy-model was decommissioned 2026-08-29 — its options must be gone entirely.
     await expect(picker.getByText("my-legacy-model 1.5 — Claude Code", { exact: true })).toHaveCount(0);
     await expect(picker.getByText("my-legacy-model 1.5 — Codex", { exact: true })).toHaveCount(0);
-    // DOM-level clicks in this smoke test: Playwright's click() waits for the
-    // element to be "stable" across animation frames, and when the packaged
-    // window is occluded (sync-and-ship runs it headless, behind other
-    // windows) Chromium stops producing frames, so click() hangs for 30s even
-    // though the picker is fully rendered (screenshot proves it). Flaky 2/8,
-    // and 1/1 inside sync-and-ship, 2026-11-28. The UI flow is unchanged.
-    await page.locator('[data-action-id="picker.close"]').dispatchEvent("click");
-    await expect(picker).toHaveCount(0);
+    await page.locator('[data-action-id="picker.close"]').click();
 
-    await page.locator('[data-action-id="topbar.settings.open"]').dispatchEvent("click");
-    const agentTab = page.locator('[data-action-id="settings.tab.agent"]');
-    await agentTab.dispatchEvent("click");
-    await expect(agentTab).toHaveAttribute("aria-current", "page");
-    await expect(page.locator('[data-action-id="settings.drawer.consume"]')).toHaveAttribute("data-tab", "agent");
+    await page.locator('[data-action-id="topbar.settings.open"]').click();
+    await openSettingsTab(page, "agent");
     const providerSelect = page.locator('[data-action-id="settings.provider.change"]');
     await expect(providerSelect.locator('option[value="claude-local-long2"]')).toHaveCount(1);
     await expect(providerSelect.locator('option[value="codex-local-main"]')).toHaveCount(1);

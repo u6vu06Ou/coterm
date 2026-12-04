@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "resources": {
+      "../node_modules/@anthropic-ai/claude-agent-sdk-linux-x64": "claude-agent-sdk/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64",
+      "../node_modules/@livekit/rtc-ffi-bindings-linux-x64-gnu": "live-voice/node_modules/@livekit/rtc-ffi-bindings-linux-x64-gnu"
+    }
+  }
+}

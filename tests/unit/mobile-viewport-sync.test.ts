@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APP_VISUAL_VIEWPORT_HEIGHT_VAR,
+  APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR,
   installMobileViewportSync,
   type MobileMediaQueryLike,
   type MobileViewportLike,
@@ -62,7 +63,7 @@ class FakeWindow extends FakeEventTarget implements MobileWindowLike {
 }
 
 class FakeViewport extends FakeEventTarget implements MobileViewportLike {
-  constructor(public height: number, public scale = 1) {
+  constructor(public height: number, public scale = 1, public offsetTop = 0) {
     super();
   }
 }
@@ -150,6 +151,23 @@ describe("installMobileViewportSync (#52)", () => {
     cleanup();
   });
 
+  it("publishes the visual viewport's vertical offset when Safari scrolls the layout viewport", () => {
+    const win = new FakeWindow();
+    const viewport = new FakeViewport(700, 1, 66);
+    const media = new FakeMedia(true);
+    const { root, values } = createRoot();
+    const cleanup = installMobileViewportSync({ root, win, viewport, media });
+
+    win.flushAnimationFrames();
+    expect(values.get(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR)).toBe("66px");
+
+    viewport.offsetTop = 0;
+    viewport.emit("scroll");
+    win.flushAnimationFrames();
+    expect(values.get(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR)).toBe("0px");
+    cleanup();
+  });
+
   it("uses innerHeight without VisualViewport and re-syncs from container ResizeObserver", () => {
     const win = new FakeWindow();
     const media = new FakeMedia(true);
@@ -213,6 +231,7 @@ describe("installMobileViewportSync (#52)", () => {
     media.emit("change");
     win.flushAnimationFrames();
     expect(values.has(APP_VISUAL_VIEWPORT_HEIGHT_VAR)).toBe(false);
+    expect(values.has(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR)).toBe(false);
 
     cleanup();
     expect(win.listenerCount("resize")).toBe(0);

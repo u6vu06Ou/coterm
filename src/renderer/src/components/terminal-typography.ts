@@ -3,10 +3,11 @@
  *
  * Keep a true monospace Latin fallback before the CJK faces. Otherwise a
  * machine without Cascadia renders every ASCII glyph through a proportional
- * CJK UI font, which makes the terminal grid look uneven.
+ * CJK UI font, which makes the terminal grid look uneven. Consolas protects
+ * Windows; ui-monospace/Courier New protect phones where Consolas is absent.
  */
 export const TERMINAL_FONT_FAMILY =
-  '"Cascadia Code Variable", "Cascadia Mono", Consolas, "Microsoft JhengHei UI", "Noto Sans TC", monospace';
+  '"Cascadia Code Variable", "Cascadia Mono", Consolas, ui-monospace, "Courier New", "Microsoft JhengHei UI", "Noto Sans TC", monospace';
 
 // User-facing font size bounds (ctrl+wheel, A−/A+, settings slider all clamp
 // to this). 8–48 covers tiny-dense and accessibility-large without breaking
@@ -14,8 +15,8 @@ export const TERMINAL_FONT_FAMILY =
 export const TERMINAL_FONT_SIZE_MIN = 8;
 export const TERMINAL_FONT_SIZE_MAX = 48;
 
-/** Tail appended to every font stack so CJK glyphs never fall to a Latin face. */
-const TERMINAL_CJK_FALLBACK = '"Microsoft JhengHei UI", "Noto Sans TC", monospace';
+/** True monospace faces precede the proportional CJK fallbacks on every OS. */
+const TERMINAL_CJK_FALLBACK = 'ui-monospace, "Courier New", "Microsoft JhengHei UI", "Noto Sans TC", monospace';
 
 export interface TerminalFontOption {
   id: string;

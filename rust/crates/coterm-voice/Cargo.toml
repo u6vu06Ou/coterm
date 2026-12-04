@@ -1,0 +1,39 @@
+[package]
+name = "coterm-voice"
+description = "Native voice transcription, local warmup, and read-aloud boundaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+coterm-contracts = { path = "../coterm-contracts" }
+coterm-security = { path = "../coterm-security" }
+coterm-storage = { path = "../coterm-storage" }
+futures-util = "0.3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+jsonwebtoken = "9.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tar = "0.4"
+tokio.workspace = true
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tracing.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { workspace = true, features = ["net", "test-util"] }
+
+[lints]
+workspace = true

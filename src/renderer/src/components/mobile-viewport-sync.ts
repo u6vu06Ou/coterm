@@ -1,9 +1,10 @@
 // Phase 8 (#52): mobile viewport height sync, extracted from App.tsx so the
 // production effect is unit-testable with injected seams.
 //
-// The app shell reads --app-visual-viewport-height for its mobile height. This
-// module is the ONLY writer, and it never guesses: it publishes the real
-// VisualViewport height (window.innerHeight fallback when visualViewport is
+// The app shell reads --app-visual-viewport-height and
+// --app-visual-viewport-offset-top for its mobile box. This module is their
+// ONLY writer, and it never guesses: it publishes the real VisualViewport
+// height (window.innerHeight fallback when visualViewport is
 // absent), re-syncing on keyboard open/close, rotation, PWA/browser chrome
 // changes (window resize + container ResizeObserver — some UAs fire neither
 // visualViewport nor resize when e.g. the URL bar collapses) and visualViewport
@@ -18,6 +19,7 @@
 export interface MobileViewportLike {
   readonly height: number;
   readonly scale: number;
+  readonly offsetTop: number;
   addEventListener(type: string, listener: () => void): void;
   removeEventListener(type: string, listener: () => void): void;
 }
@@ -54,6 +56,7 @@ export interface MobileViewportSyncDeps {
 }
 
 export const APP_VISUAL_VIEWPORT_HEIGHT_VAR = "--app-visual-viewport-height";
+export const APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR = "--app-visual-viewport-offset-top";
 // Scale tolerance: float rounding around 1 must not freeze the shell.
 const SCALE_EPSILON = 0.01;
 const SCALE_RETRY_WINDOW_MS = 2000;
@@ -78,6 +81,7 @@ export function installMobileViewportSync(deps: MobileViewportSyncDeps): () => v
         stopRetry();
         retryUntil = 0;
         root.style.removeProperty(APP_VISUAL_VIEWPORT_HEIGHT_VAR);
+        root.style.removeProperty(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR);
         return;
       }
       const scale = viewport?.scale ?? 1;
@@ -94,7 +98,9 @@ export function installMobileViewportSync(deps: MobileViewportSyncDeps): () => v
       retryUntil = 0;
       stopRetry();
       const height = Math.max(1, Math.round(viewport?.height ?? win.innerHeight));
+      const offsetTop = Math.max(0, viewport?.offsetTop ?? 0);
       root.style.setProperty(APP_VISUAL_VIEWPORT_HEIGHT_VAR, `${height}px`);
+      root.style.setProperty(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR, `${offsetTop}px`);
     });
   };
   syncHeight();
@@ -124,5 +130,6 @@ export function installMobileViewportSync(deps: MobileViewportSyncDeps): () => v
     viewport?.removeEventListener("resize", syncHeight);
     viewport?.removeEventListener("scroll", syncHeight);
     root.style.removeProperty(APP_VISUAL_VIEWPORT_HEIGHT_VAR);
+    root.style.removeProperty(APP_VISUAL_VIEWPORT_OFFSET_TOP_VAR);
   };
 }

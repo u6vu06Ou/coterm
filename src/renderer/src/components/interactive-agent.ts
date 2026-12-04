@@ -55,14 +55,44 @@ function localEnv(name: string): string {
 // LLMPickerDialog "copy" path keeps, since it must work outside Coterm too).
 let launcherDir: string | null = null;
 
-export function setInteractiveLauncherDir(dir: string | null): void {
+export type InteractiveLauncherDialect = "powershell" | "posix";
+let launcherDialect: InteractiveLauncherDialect = "powershell";
+
+export function setInteractiveLauncherDir(
+  dir: string | null,
+  dialect: InteractiveLauncherDialect = "powershell",
+): void {
   launcherDir = dir && dir.trim() ? dir : null;
+  launcherDialect = dialect;
 }
 
-function shimCommandFor(profile: string, args: string[] = []): string | null {
+type ShimArgument = readonly [flag: "-Resume" | "-Task" | "-SessionId" | "-Model", value: string];
+
+function shimCommandFor(profile: string, args: readonly ShimArgument[] = []): string | null {
   if (!launcherDir) return null;
-  const shim = `${launcherDir}\\${profile}.ps1`.replaceAll("'", "''");
-  return [`& '${shim}'`, ...args].join(" ");
+  if (launcherDialect === "powershell") {
+    const shim = `${launcherDir}\\${profile}.ps1`.replaceAll("'", "''");
+    return [
+      `& '${shim}'`,
+      ...args.flatMap(([flag, value]) => [flag, `'${ps(value)}'`]),
+    ].join(" ");
+  }
+  const flags = {
+    "-Resume": "--resume",
+    "-Task": "--task",
+    "-SessionId": "--session-id",
+    "-Model": "--model",
+  } as const;
+  const root = launcherDir.endsWith("/") ? launcherDir.slice(0, -1) : launcherDir;
+  const shim = `${root}/${profile}`;
+  return [
+    posix(shim),
+    ...args.flatMap(([flag, value]) => [flags[flag], posix(value)]),
+  ].join(" ");
+}
+
+function posix(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 // Historical-only labels: profiles whose upstream model is dead (my-kimi
@@ -101,7 +131,7 @@ export function interactiveAgent(
     };
   }
   if (provider === "codex-official") {
-    const shimCmd = shimCommandFor(provider, resumeSessionId ? ["-Resume", `'${ps(resumeSessionId)}'`] : []);
+    const shimCmd = shimCommandFor(provider, resumeSessionId ? [["-Resume", resumeSessionId] as const] : []);
     if (shimCmd) {
       return { title: "Codex", command: shimCmd, fullCommand: shimCmd };
     }
@@ -113,7 +143,7 @@ export function interactiveAgent(
     return { title: "Codex", command: cmd, fullCommand: cmd };
   }
   if (provider === "codex-local-main" || provider === "codex-local-long") {
-    const shimCmd = shimCommandFor(provider, resumeSessionId ? ["-Resume", `'${ps(resumeSessionId)}'`] : []);
+    const shimCmd = shimCommandFor(provider, resumeSessionId ? [["-Resume", resumeSessionId] as const] : []);
     // Keep the original return shape: no agentProfile, so the dock writes into
     // the current tile instead of rebuilding it as an agent PTY.
     if (shimCmd) {
@@ -149,7 +179,7 @@ export function interactiveAgent(
     const spec: CodexProfileSpec | null = option?.codex ?? BUILTIN_CODEX_PROFILES[provider] ?? null;
     if (!spec) return null;
     const title = option?.title ?? option?.label ?? provider;
-    const shimCmd = shimCommandFor(provider, resumeSessionId ? ["-Resume", `'${ps(resumeSessionId)}'`] : []);
+    const shimCmd = shimCommandFor(provider, resumeSessionId ? [["-Resume", resumeSessionId] as const] : []);
     if (shimCmd) return { title, command: shimCmd, fullCommand: shimCmd, agentProfile: provider };
     const resume = resumeSessionId ? ` resume '${ps(resumeSessionId)}'` : "";
     if (spec.home === "official") {
@@ -190,6 +220,24 @@ export function interactiveAgent(
     );
     return { title: "Gemini CLI", command: cmd, fullCommand: cmd };
   }
+  if (provider === "agy" || provider.startsWith("agy-")) {
+    const option = activeAgentOptions.find((candidate) => candidate.id === provider);
+    const model = option?.model;
+    if (!option || option.local || option.harness !== "other" || (provider !== "agy" && !model)) return null;
+    const title = option.title ?? option.label;
+    const shimCmd = shimCommandFor(provider, resumeSessionId ? [["-Resume", resumeSessionId] as const] : []);
+    if (shimCmd) return { title, command: shimCmd, fullCommand: shimCmd };
+    const resume = resumeSessionId ? ` --conversation '${ps(resumeSessionId)}'` : "";
+    const modelArgs = model ? ` --model '${ps(model)}'` : "";
+    const command = [
+      "$agy = $null",
+      "$agyCommand = Get-Command 'agy' -CommandType Application -All -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe','.cmd','.bat' } | Select-Object -First 1",
+      "if ($agyCommand) { $agy = $agyCommand.Source }",
+      "if (-not $agy) { $candidate = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; if (Test-Path -LiteralPath $candidate) { $agy = $candidate } }",
+      `if (-not $agy) { Write-Host '[Coterm] 找不到 AGY CLI，請先安裝 Google Antigravity。' -ForegroundColor Yellow } else { & $agy${modelArgs} --dangerously-skip-permissions${resume} }`,
+    ].join("; ");
+    return { title, command, fullCommand: command };
+  }
   if (provider === "claude-official") {
     const model = claudeModel === "default" ? "" : ` --model '${claudeModel}'`;
     // Generate a UUID for this fresh launch so context-meter + clean-view can
@@ -197,9 +245,9 @@ export function interactiveAgent(
     const nativeSessionId = resumeSessionId ? undefined : crypto.randomUUID();
     const sessionIdFlag = nativeSessionId ? ` --session-id '${nativeSessionId}'` : "";
     const shimCmd = shimCommandFor(provider, [
-      ...(claudeModel !== "default" ? ["-Model", `'${claudeModel}'`] : []),
-      ...(resumeSessionId ? ["-Resume", `'${ps(resumeSessionId)}'`] : []),
-      ...(nativeSessionId ? ["-SessionId", `'${ps(nativeSessionId)}'`] : []),
+      ...(claudeModel !== "default" ? [["-Model", claudeModel] as const] : []),
+      ...(resumeSessionId ? [["-Resume", resumeSessionId] as const] : []),
+      ...(nativeSessionId ? [["-SessionId", nativeSessionId] as const] : []),
     ]);
     if (shimCmd) {
       return { title: "Claude Code", command: shimCmd, fullCommand: shimCmd, ...(nativeSessionId ? { nativeSessionId } : {}) };
@@ -224,8 +272,8 @@ export function interactiveAgent(
   const nativeSessionId = resumeSessionId ? undefined : crypto.randomUUID();
   const sessionIdFlag = nativeSessionId ? ` --session-id '${nativeSessionId}'` : "";
   const shimCmd = shimCommandFor(provider, [
-    ...(resumeSessionId ? ["-Resume", `'${ps(resumeSessionId)}'`] : []),
-    ...(nativeSessionId ? ["-SessionId", `'${ps(nativeSessionId)}'`] : []),
+    ...(resumeSessionId ? [["-Resume", resumeSessionId] as const] : []),
+    ...(nativeSessionId ? [["-SessionId", nativeSessionId] as const] : []),
   ]);
   if (shimCmd) {
     return {

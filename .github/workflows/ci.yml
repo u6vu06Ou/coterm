@@ -1,9 +1,7 @@
 name: CI
 
-# No push or release trigger: shipping runs the equivalent gates locally.
-# This workflow is only a manual/PR diagnostic backup and never blocks /ship.
-# regen-public.sh copies this file verbatim
-# into the public repo, so keep the two in sync by editing this one.
+# TypeScript parity/quality oracle. Native Linux + Windows desktop builds live in
+# rust-port.yml; no workflow builds or launches the retired Electron backend.
 on:
   pull_request:
   workflow_dispatch:
@@ -26,25 +24,3 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - run: npm run ci:quality
-
-  bdd-electron:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-      - run: npm ci
-      - run: npm run ci:bdd
-
-  packaged-smoke:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-      - run: npm ci
-      - run: npm run test:packaged

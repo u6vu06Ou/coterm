@@ -1,126 +1,136 @@
 # Coterm Architecture
 
-本檔以原始碼目錄為模組單位，描述每個模組的職責、對外介面與依賴方向。正確性以 `src/` 原始碼為準；本檔不重構，只記錄現況。對應開源工單 Task 6（`docs/superpowers/plans/2026-07-02-ticket-4-opensource-readiness.md`）。
+Coterm 的正式桌面後端是 **Rust + Tauri 2**，renderer 維持 React + Vite + xterm.js。
+Linux 與 Windows 共用 contracts、repository、providers、terminal、core 與 web crates；
+平台差異集中在小型 `cfg(target_os = "linux")` / `cfg(windows)` modules。
 
-進入點：`src/main/index.ts`。`bootstrap()` 建立所有模組實例並接線，順序為 logger → database → repository → approvals → adapters（Claude profiles / Codex profiles）→ handoffs → runs → council → terminals（含 agent detection overrides）→ summarizer → operations → ipc → agentApi token → webServer。
+舊 `src/main/`、`src/preload/` 不再是正式入口或第二套後端；大部分只保留為 parity fixtures。
+例外是 `src/main/browser/**` 與 `src/main/voice/live/**`，它們是 Rust 管理的 plain-Node sidecar
+build inputs，不在 Electron process 執行。逐檔清單、依賴邊界與防回退規則見
+`docs/rust-port/CUTOVER.md`。
 
-## 模組邊界
+## 程序與 composition root
 
-### main/core
+- 原生進入點：`src-tauri/src/main.rs` → `coterm_tauri_lib::run()`。
+- Composition root：`src-tauri/src/lib.rs`。Tauri setup 建立 event bus、固定 command router、
+  repository、workspace operations、PTY bridge、provider runs、Agent API/Web server、
+  approvals、voice 與可選 browser/voice sidecar owners。
+- Desktop IPC：`src-tauri/src/command_surface.rs` 只註冊固定命令；renderer 沒有 arbitrary
+  invoke、Node.js、filesystem 或 process API。
+- Renderer adapter：`src/renderer/src/api/tauri-api.ts` 以 Tauri `invoke`/events 實作既有
+  `AiTerminalApi`。一般瀏覽器使用 `browser-api.ts` 的 authenticated `/api/rpc` + `/live`。
+- Web server：`coterm-web` 的 axum/tokio server 提供 renderer static files、一般 RPC、
+  `/live` WebSocket、localhost token-gated `/api/v1/agent/*` 與 Access authentication。
 
-- **職責**：應用層協調中樞。`AppOperations` 是對 renderer/web 的總閘門（bootstrap、settings、projects、conversations、terminals、dock、approvals、council、artifacts、search）；`RunCoordinator` 管理多 provider 的對話 turn 生命週期；`AppEventBus` 是跨模組事件匯流排；`ApprovalBroker` 處理工具核准與使用者輸入請求；`HandoffManager` 跨 provider 交接；`ConversationSummarizer` / `ClaudeHistory` 做摘要與歷史匯入；`DockLayoutManager` 維護終端機 dock 配置；`logger` 是 JSON-lines 環形緩衝日誌。
-- **對外介面**：`AppOperations` 的公開方法（bootstrap/getSettings/setSettings/createTerminal/writeTerminal/getDockLayout/openTile/...，見 `src/main/core/app-operations.ts`）、`RunCoordinator`、`AppEventBus` 事件名稱（`event`/`terminalData`/`terminalExit`/`terminalListChanged`）、`logger` 與 `getLoggerHealth`/`getRecentLogEntries`/`getLogFilePath`、`createId`/`nowIso`、`shouldOpenDesktop`。
-- **誰依賴它**：`src/main/index.ts`（組裝）、`src/main/ipc/register-ipc.ts`（IPC handler 全部委派 operations）、`src/main/web/routes.ts`（`bindWebOperations(operations)` 把方法綁成 RPC）、`src/main/web/agent-api.ts`（透過 `ctx.operations` 讀寫終端機）、`src/main/web/live-socket.ts`（replay 與訂閱 events）。
+## Rust 模組地圖
 
-### main/providers
+| Crate / module | 職責 |
+|---|---|
+| `coterm-contracts` | Serde DTO、typed errors、IPC/RPC/event wire contracts；鎖定 JSON casing、optional/null 與 UTF-16 邊界。 |
+| `coterm-security` | Secret/PII/egress redaction、child environment sanitizing、canonical path policy 與 Git helpers。 |
+| `coterm-storage` | rusqlite connection、v1–v18 migrations、transactions、`Repository`、SQLite/FTS search、backup/restore 與 retention。沿用 TS database，不另造 schema。 |
+| `coterm-terminal` | portable-pty lifecycle、Linux login shell/Windows ConPTY、250K Unicode-scalar recovery scrollback、OSC/DEC/state detection、transcript/session utilities、usage/context/JEV/worktree helpers。 |
+| `coterm-providers` | Claude CLI/Codex app-server process adapter、profiles/capability detection、council、launch shims 與限縮 Agent SDK sidecar 介面。 |
+| `coterm-core` | `WorkspaceOperations`/`DesktopOperations`、run/approval/handoff coordination、event bus、dock/session restore、worktree/checkpoint、Agent workflows、files/artifacts、logging 與 summarizer。 |
+| `coterm-web` | axum HTTP、RPC whitelist、Agent REST、`/live` replay/subscription、Cloudflare Access/token auth、rate limits 與 artifact preview authorization。 |
+| `coterm-browser` | 可選 Playwright/Node sidecar supervisor、browser policy、approval/secret boundary 與 native artifact callbacks。預設關閉，故障不可拖垮桌面或 PTY。 |
+| `coterm-voice` | STT/read-aloud/Edge TTS、live voice session/token/context control plane、限縮 LiveKit worker protocol 與 chunked fallback。 |
+| `coterm-ssf` | SheetJS SSF-compatible native number formatting，供 Office artifact previews 使用。 |
+| `src-tauri` | Tauri composition、fixed desktop command implementations、window lifecycle、native dialogs/notifications、backup restore/relaunch 與 packaged resource wiring。 |
 
-- **職責**：LLM provider 介接。`ClaudeAdapter` 透過 `claude` CLI + Claude Agent SDK 跑 official、Qwen、GLM 與 `claude-local-big`；`CodexAppServer` 跑 official、GLM、Qwen 與 `codex-local-big`。Kimi 仍由 Claude/Codex harness 擁有 session，只把模型流量送到 bridge proxy；Coterm 不保存內部 upstream URL。`CouncilScheduler` 多模型投票；`profiles-config.ts` 讀 `<userData>/profiles.json`；`capability-detector.ts` 探測 CLI 與 route；`executables.ts` 解析 CLI 路徑。
-- **對外介面**：`ProviderAdapter` 介面（`run(context)`/`dispose()`/`profiles`）、`ProviderRunContext`/`ProviderRunResult`/`ProviderEvent` 型別、`loadProfilesConfig(userDataPath)`/`DEFAULT_PROFILES`/`DEFAULT_PROXY_URL`/`DEFAULT_AUTH_TOKEN`、`buildClaudeArguments`/`buildCodexAppServerArguments`、`detectProviders(proxyUrl)`、`resolveCliExecutable(name)`。
-- **誰依賴它**：`src/main/index.ts`（建構 ClaudeAdapter / CodexAppServer / CouncilScheduler 並餵進 RunCoordinator）、`src/main/ipc/register-ipc.ts`（`detectProviders` 用於 diagnostics）、`src/main/core/conversation-summarizer.ts`（用 ClaudeAdapter 產生摘要）。
+各 crate 的公開 surface 由其 `src/lib.rs` 或鄰近子模組定義。依賴方向以 contracts/security/storage
+為基礎，terminal/providers/core 建立產品行為，web 與 `src-tauri` 負責 transport/composition；
+renderer 不直接 import Rust main 或 TypeScript legacy main。
 
-### main/terminal
+## Canonical ledger：單一寫入者
 
-- **職責**：PTY 終端機管理。`PtyManager` 用 `@lydell/node-pty` spawn shell（pwsh 7 優先，回退 powershell.exe；另支援 cmd/wsl/zsh/bash），Windows 走 conpty；維護每個終端機的 2M-char recovery scrollback。Agent pane 另在 main process 用同版 `@xterm/headless` 維護 bounded live VT bottom-buffer（normal/alternate screen、cursor/erase/TUI redraw），再交給 profile-specific TS/Zod 規則引擎判定 canonical `PtyState`。規則支援 region、priority、all/any/none 與 bounded regex；bundled manifest 可由 `<userData>/agent-detection/*.json` 驗證後熱覆寫。
-- **對外介面**：`PtyManager`（create/write/resize/rename/markAgent/markAgentOwned/kill/list/get/getPtyState/getAgentStateExplanation/snapshots/dispose）、`AgentDetectionEngine`、`PtyState` 型別、`truncateScrollback`。事件透過 `AppEventBus` emit `terminalData`/`terminalExit`/`ptyStateChanged`。`setPtyState()` 仍是唯一 state writer，權威順序為 process/broker/provider > OSC > screen > activity/quiet heuristic。
-- **誰依賴它**：`src/main/index.ts`（建構）、`src/main/ipc/register-ipc.ts`（IPC terminalCreate/Write/Resize/Kill 等委派）、`src/main/core/app-operations.ts`（包裝成 operations.createTerminal 等）、`src/main/web/agent-api.ts`（透過 operations.writeTerminal 注入按鍵）。
+`src-tauri/src/lib.rs` 在 channel-owned userData 目錄開啟唯一的
+`Repository::open(.../ai-terminal.sqlite)`，再注入同一個 `WorkspaceOperations`。Desktop、Web、
+Agent API、provider runs、terminal event batches、voice sessions 與 workflows 都經這個 owner
+存取 SQLite，不把 raw connection 暴露給 renderer 或 sidecar。
 
-### main/storage
+SQLite 是對話與 terminal events 的唯一帳本；provider 原生 transcript/session files 是 discovery
+來源，不會寫成第二套 app ledger。備份還原走同一 restore gate：停止新工作、drain active
+handlers、關閉 terminal/browser/voice workers、替換 ledger 後 relaunch。舊 Electron main 不可
+與正式 Rust 程序同時啟動。測試一律以 `COTERM_USER_DATA_DIR` 或 temporary path 隔離寫入。
 
-- **職責**：持久化層。`AppDatabase` 封裝 better-sqlite3 連線與 schema 遷移；`Repository` 是所有讀寫的閘門（projects/conversations/events/terminal_events/provider_sessions/attachments/settings/summaries），含中斷 run 回收、終端機事件批次寫入、保留期剪裁；`migrations.ts` 是 schema 版本清單。
-- **對外介面**：`Repository`（listProjects/createProject/getSettings/setSettings/appendTerminalEvent/listEvents/recoverInterruptedRuns/...）、`AppDatabase`（open/close/backup/restore/queryAll/path/schemaVersion）、`defaultShellForPlatform`、`CONVERSATION_SUMMARY_*` 常數、`migrations` 陣列。
-- **誰依賴它**：`src/main/index.ts`（開 DB、建 Repository、`recoverInterruptedRuns`）、`src/main/core/app-operations.ts`（幾乎所有方法都走 repository）、`src/main/core/run-coordinator.ts`（session/事件持久化）、`src/main/ipc/register-ipc.ts`（terminal output 緩衝 flush、diagnostics）。
+## 主要資料流
 
-### main/web
+### 鍵入 → Rust PTY → renderer/Web
 
-- **職責**：HTTP + WebSocket 伺服器，把手機/瀏覽器/web 端接上主程序。`web-server.ts` 起監聽 `127.0.0.1` 的 http server，處理 `/health`、`/api/rpc`（RPC mutation/讀限流）、靜態 renderer 檔案；`agent-api.ts` 是 localhost-only token-gated agent REST API（`/api/v1/agent/*`，在 Cloudflare verifyAccess 閘門之前分支）；`live-socket.ts` 是 WebSocket `/live`，replay 持久化事件 + 訂閱即時事件 + 推送 dock layout；`routes.ts` 定義 RPC method 白名單與 `bindWebOperations`；`web-config.ts` / `access-auth.ts` 讀遠端設定與 Cloudflare Access JWT 驗證。
-- **對外介面**：`startWebServer(options)` → `RunningWebServer`、`attachLiveSocket(server, options)`、`agentApi.handle(req, res, ctx)`、`bindWebOperations(operations)`/`rpcMethods`/`isRpcMethod`、`readWebConfig(env)`、`createCloudflareAccessVerifier`、`originAllowed`/`readBody`/`json`/`MAX_BODY_BYTES`。
-- **誰依賴它**：`src/main/index.ts`（`startWebServer` + `bindWebOperations` + `attachLiveSocket` 經由 options.events/dockLayout）。renderer 與外部 agent 透過此模組消費 operations。
+```text
+React/xterm.js
+  → AiTerminalApi.terminalWrite
+  → desktop fixed Tauri command（或 authenticated Web/Agent route）
+  → TerminalBridge / PtyManager
+  → portable-pty → Linux login shell（Windows：pwsh/PowerShell + ConPTY）
 
-### main/security
-
-- **職責**：安全衛生。`redaction.ts` 提供 `redactSecrets`/`redactPii`/`redactEgress`/`safeErrorMessage`（日誌與 API 回應去識別化）；`environment.ts` 的 `sanitizedChildEnvironment` 從子程序環境剝除 secret 形狀的 key（TOKEN/SECRET/KEY）；`path-policy.ts` 的 `assertAllowedPath` 防路徑穿越。
-- **對外介面**：`redactSecrets`/`redactPii`/`redactEgress`/`safeErrorMessage`、`sanitizedChildEnvironment`、`assertAllowedPath`/`PathPolicyOptions`。
-- **誰依賴它**：`src/main/index.ts`（unhandledRejection/uncaughtException 用 safeErrorMessage）、`src/main/terminal/pty-manager.ts`（spawn 時用 sanitizedChildEnvironment）、`src/main/providers/claude-adapter.ts`（同上）、`src/main/storage/repository.ts`（`redactEgress`）、`src/main/web/agent-api.ts`（回應前 redactEgress）、`src/main/core/logger.ts`、`src/main/ipc/register-ipc.ts`（`assertAllowedPath`）。
-
-### renderer
-
-- **職責**：Electron renderer（React + Vite）。`App.tsx` 是根元件；`store/app-store.ts` 是 zustand store（WorkspacePane、dock layout、事件路由 `routeEvent`）；`components/TerminalDock.tsx` 嵌入 xterm.js 顯示 PTY；`Sidebar.tsx`/`TopBar.tsx`/`SettingsPanel.tsx`/`LLMPickerDialog.tsx`/`FirstRunWizard.tsx`/`ExplorerPanel.tsx`/`ArtifactRail.tsx`/`voice-input.ts` 是 UI 元件；`api/browser-api.ts` 是 preload 暴露的 `AiTerminalApi` 實作；`dev/mock-api.ts` 開發期 mock。
-- **對外介面**：`createBrowserApi`（實作 `AiTerminalApi`，經 preload `src/preload/index.ts` 暴露給 renderer 進程呼叫 IPC）、`useAppStore`、`routeEvent`、各元件。renderer 不直接碰 main 模組，只透過 `window.aiTerminal.*`（IPC）與 WebSocket `/live`。
-- **誰依賴它**：`src/main/index.ts` 載入 `../renderer/index.html`；`src/main/web/web-server.ts` 在 web 端模式下 serve renderer 靜態檔給手機/瀏覽器。
-
-## 資料流
-
-### 圖一：鍵入 → PTY → scrollback → WS → web 端
-
-```
-使用者鍵入（renderer xterm.js）
-  → window.aiTerminal.terminalWrite({terminalId, data})        [IPC, src/preload/index.ts]
-  → ipcMain.handle(IPC.terminalWrite)                           [src/main/ipc/register-ipc.ts]
-  → operations.writeTerminal(input)                             [src/main/core/app-operations.ts]
-  → terminals.write(terminalId, data)                           [src/main/terminal/pty-manager.ts]
-  → ptyProcess.write(data)                                      [@lydell/node-pty → conpty]
-
-PTY 產出
-  → ptyProcess.onData(data)                                     [src/main/terminal/pty-manager.ts]
-  → managed.scrollback = truncateScrollback(scrollback + data)  [recovery 記憶體，上限 2M 字元]
-  → AgentDetectionEngine.ingest(data)                           [main-owned headless VT，callback 後讀 live active buffer]
-  → rule candidate → setPtyState(..., source="screen")          [只送 metadata；raw PTY 不 log/DB/notification]
-  → events.emit("terminalData", {terminalId, projectId, data}) [src/main/core/event-bus.ts]
-
-事件匯流排分兩路：
-  A) IPC 路徑（桌面 renderer）
-     → register-ipc terminalDataListener                        [src/main/ipc/register-ipc.ts]
-     → 緩衝（32K 字元 / 250ms idle）後 repository.appendTerminalEvent  [src/main/storage/repository.ts]
-     → window.webContents.send(IPC.terminalData, payload)       [桌面 renderer]
-  B) WS 路徑（手機 / 瀏覽器）
-     → live-socket bindClient 訂閱 events.on("terminalData")    [src/main/web/live-socket.ts]
-     → send(client, {type:"terminalData", payload})             [WebSocket /live]
-     → web 端 renderer 收到後寫入對應 tile 的 xterm.js
+PTY bytes
+  → bounded UTF-8 decode + output coalescing + 250K recovery ring
+  → OSC/DEC/VT detection → canonical PtyState metadata
+  → SQLite terminal event batch + AppEventBus
+  → fixed Tauri event（桌面）與 /live WebSocket（瀏覽器）
 ```
 
-### 圖二：agent 啟動 → adapter → proxy
+Raw PTY output 不進一般日誌、state notification 或偵測解釋。Recovery scrollback 的 250K
+Unicode-scalar cap 是 Rust port 的刻意行為差異，不是原 TS 的 2M-char 設定。差異與相容性邊界彙整見
+`docs/rust-port/BEHAVIOR-DIFFERENCES.md`。
 
-```
-使用者按 +agent（renderer）
-  → window.aiTerminal.terminalCreate({projectId, profile, cwd, isAgent:true, agentProfile})  [IPC]
-  → operations.createTerminal → terminals.create               [src/main/terminal/pty-manager.ts]
-    spawn shell，env 注入 ANTHROPIC_AUTH_TOKEN（agent 終端機）
-  → +agent 按鈕貼上啟動指令並 auto-Enter（interactive-agent.ts）
+### 對話 turn → provider → SQLite/events
 
-兩種 agent 路徑：
-
-  路徑 A：互動式 agent（PTY 內跑 claude CLI）
-    → 使用者在 PTY 裡打 claude --model ... --dangerously-skip-permissions
-    → ClaudeAdapter 不經手；PTY 直接 spawn claude.exe
-    → claude CLI 連 ANTHROPIC_BASE_URL（= profiles.json 的 proxyUrl，預設 http://127.0.0.1:8787）
-
-  路徑 B：訊息式 agent（RunCoordinator 跑 turn）
-    → operations.sendMessage(input)                             [src/main/core/app-operations.ts]
-    → runs.start({profileId, ...})                              [src/main/core/run-coordinator.ts]
-    → ClaudeAdapter.run(context)                                [src/main/providers/claude-adapter.ts]
-    → profile = profileTable[profileId]                         [來自 loadProfilesConfig → <userData>/profiles.json]
-    → env = sanitizedChildEnvironment() + profile.env
-    → if profile.local: env.ANTHROPIC_BASE_URL = getProxyUrl()  [repository.getSettings().proxyUrl]
-    → spawn(resolveCliExecutable("claude"), args, {env})        [src/main/providers/executables.ts]
-    → claude CLI → ANTHROPIC_BASE_URL（LLM proxy）→ 實際後端（GLM/Qwen/正版 Claude）
-    → CLI stdout JSON-lines → ClaudeAdapter 解析 → emit ProviderEvent → AppEventBus
-    → 落庫（repository.appendEvent）+ 推 IPC/WS 給 renderer
+```text
+renderer / Agent API
+  → fixed send/run command or authenticated RPC
+  → RunCoordinator/provider host + ApprovalBroker
+  → profile/config resolution + sanitized child environment
+  → Claude CLI / Codex app-server（或限縮 Agent SDK sidecar）
+  → typed provider events + checkpoint/handoff/council coordination
+  → same Repository transaction/event ledger
+  → desktop events + /live
 ```
 
-## 程序邊界（補充）
+CLI credentials 與 provider upstream 設定只留在 host-side settings/profile boundary。Renderer
+不能提供 arbitrary executable、shell command 或 environment。只有確實需要 Node Agent SDK、
+Playwright 或 LiveKit RTC 的能力使用最小 sidecar；sidecar transport 是 typed/bounded protocol，
+不是 general JavaScript evaluator。
 
-- Renderer：React UI、Markdown、圖片預覽、IME 與 xterm.js。不能取得 Node.js、任意檔案或任意 process spawn 能力。
-- Preload：只暴露 `AiTerminalApi` 中的 allowlisted typed IPC。
-- Main：Provider adapters、Council、handoff、SQLite、檔案政策與 ConPTY。
-- External：Claude Code CLI、Codex app-server、bridge proxy（`http://127.0.0.1:8787`）。
+### Browser/mobile Web
 
-## Canonical ledger
+```text
+browser renderer
+  → browser-api.ts
+  → POST /api/rpc（Origin/Access/rate-limit/whitelist）
+  → same WorkspaceOperations / TerminalBridge
+  → JSON response
 
-SQLite 是 app conversation 的唯一事件帳本。Provider 原生 session 不會互相冒充：Claude profile 保存各自 session ID；Codex 保存 thread ID；Council 保存 turn group、members、reviews 與 synthesis；切換 Provider 時產生 handoff packet 再送到目標 lane。
+live updates
+  → WebSocket /live
+  → replay persisted conversation/dock/terminal snapshots
+  → subscribe same AppEventBus
+```
 
-## 相關文件
+瀏覽器不能 resize desktop-owned PTY。Cloudflare Access、Tailscale identity 與 localhost agent
+bearer token 各自沿用原驗證順序；token 或 provider secret 不進 URL、renderer event 或日誌。
 
-- `docs/CUSTOMIZING.md` — 使用者不改核心碼的三個自訂口。
-- `docs/AGENT-API.md` — agent REST API 完整端點與語法。
-- `docs/PLATFORM-SUPPORT.md` — 平台支援矩陣。
-- `docs/superpowers/specs/2026-06-28-terminal-first-overhaul-design.md` — terminal-first 設計規格。
+## Shell 與平台邊界
+
+- Linux：預設使用者 login shell（`$SHELL` → passwd → `/bin/bash`），以 login + interactive
+  模式啟動；bash/zsh 與 OSC 133/633 integration 使用平台專用 bootstrap。
+- Windows：保留 pwsh 7 → Windows PowerShell 5.1 → cmd、ConPTY、PowerShell quoting、
+  Win32 paths 與 WebView2 integration。
+- 只有 Rust services 擁有子程序。Node sidecar 由 host 以 sanitized environment、固定 argv、
+  bounded I/O 與 timeout/kill/reap 管理。
+
+## Build 與驗證入口
+
+- `npm run dev` / `npm run tauri:dev`：Tauri dev shell + standalone Vite renderer。
+- `npm run build`：TypeScript/UI checks、Vitest，再建立 Tauri 原生 bundles；renderer 與兩個
+  generated sidecar 由 Tauri `beforeBuildCommand` 統一產生。
+- `cargo test --workspace --all-features`：完整 Rust suites；需要額外外部環境的 opt-in tests
+  必須另行列出，不能把 ignored 當作已驗證。
+- `npm run test:tauri:e2e`、`bash scripts/smoke-linux-package.sh`：真實 Linux desktop/package
+  acceptance。
+- `bash scripts/check-rust-cutover.sh`：確認正式 build/dev/package surface 沒有接回 Electron，
+  fixtures 清單一致，且 composition root 維持單一 SQLite owner。
+
+開發與驗證命令的執行時機見 `docs/DEVELOPMENT.md`；release/package 資源另見 `docs/RELEASE.md`。

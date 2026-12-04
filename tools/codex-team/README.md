@@ -1,6 +1,6 @@
-# Codex Team（issue #100 移植版）
+# Codex Team
 
-追蹤：[Issue #100](https://github.com/u6vu06Ou/coterm-private/issues/100)。Node ESM bridge；使用隨安裝版附帶的 smol-toml 解析設定。
+Node ESM bridge；使用隨安裝版附帶的 smol-toml 解析設定。
 
 ## 兩支 MCP 工具
 

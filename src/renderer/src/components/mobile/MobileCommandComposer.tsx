@@ -7,11 +7,16 @@ import { useComposerFocusOwnership } from "./use-composer-focus";
 import { forceResolveCompositionForSend } from "./mobile-composer-submit";
 import { mobileInputController } from "./mobile-input-controller";
 import { writeMobileInputMode } from "./mobile-input-mode";
+import { useRemoteStore } from "../../remote/store";
+import { writeTerminalPaneInput } from "../../terminal-input";
+import { resolveActiveInputTerminalId } from "../topbar-logic";
 
 export function MobileCommandComposer(): React.JSX.Element | null {
   const { t } = useI18n();
   const snapshot = useSyncExternalStore(mobileInputController.subscribe, mobileInputController.getSnapshot, mobileInputController.getSnapshot);
-  const selectedTerminalId = useAppStore((state) => state.dockLayout.selectedTerminalId);
+  const selectedLocalTerminalId = useAppStore((state) => state.dockLayout.selectedTerminalId);
+  const selectedRemoteKey = useRemoteStore((state) => state.selectedKey);
+  const selectedTerminalId = resolveActiveInputTerminalId(selectedRemoteKey, selectedLocalTerminalId);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   // ponytail: 同步初始化 geometry——原本 null 時整個元件 return null，textarea 根本還沒
@@ -113,7 +118,7 @@ export function MobileCommandComposer(): React.JSX.Element | null {
     if (fromSendButton && textarea) {
       forceResolveCompositionForSend(terminalId, textarea.value);
     }
-    void mobileInputController.submit((input) => window.aiTerminal.writeTerminal(input));
+    void mobileInputController.submit(writeTerminalPaneInput);
   };
   const content = (
     <div

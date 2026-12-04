@@ -13,6 +13,7 @@ import "@fontsource/ibm-plex-mono/700.css";
 import "@fontsource/lxgw-wenkai-mono-tc/400.css";
 import App from "./App";
 import { createBrowserApi } from "./api/browser-api";
+import { createTauriApi, isTauriRuntime } from "./api/tauri-api";
 import "@fontsource/instrument-serif/400.css";
 import "@fontsource/instrument-serif/400-italic.css";
 import "@fontsource-variable/instrument-sans/wght.css";
@@ -21,7 +22,9 @@ import "./skin-sunmoon.css";
 import { watchGlassShader } from "./components/glass-shader";
 import { watchSunMoonShader } from "./components/sunmoon-shader";
 
-if (!window.aiTerminal) window.aiTerminal = createBrowserApi();
+if (!window.aiTerminal) {
+  window.aiTerminal = isTauriRuntime() ? createTauriApi() : createBrowserApi();
+}
 
 if (import.meta.env.DEV && !window.aiTerminal) {
   const { installMockApi } = await import("./dev/mock-api");

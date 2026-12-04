@@ -27,7 +27,77 @@ export function normalizeModelName(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase();
 }
 
+// Snapshot of proxy /v1/models on 2026-12-02. Custom profiles with an
+// explicit external baseUrl bypass this catalog; stale proxy-only rows do not.
+export const LIVE_PROXY_MODEL_IDS: ReadonlySet<string> = new Set([
+  "claude-3-5-sonnet-20241022",
+  "claude-3-5-sonnet-latest",
+  "claude-3-opus-20240229",
+  "claude-3-5-haiku-20241022",
+  "claude-3-5-haiku-latest",
+  "claude-3-haiku-20240307",
+  "claude-3-haiku-latest",
+  "claude-haiku-4-5-20251001",
+  "my-qwen-freeform",
+  "upstream-my-qwen-freeform",
+  "claude-sonnet-4-6",
+  "claude-opus-4-20250514",
+  "claude-opus-4-8",
+  "my-glm-flash",
+  "my-glm-flash",
+  "my-glm",
+  "my-glm",
+  "my-glm-max",
+  "my-glm-max",
+  "my-kimi",
+  "claude-opus-4-1-20250805",
+  "claude-opus-5",
+  "my-qwen",
+  "upstream-my-qwen",
+  "my-qwen-flash",
+  "my-ds",
+  "my-ds-alt",
+  "upstream-my-ds-legacy",
+  "my-ds-flash",
+]);
+
+export function isLiveProxyModel(model: string | null | undefined): boolean {
+  return LIVE_PROXY_MODEL_IDS.has(normalizeModelName(model));
+}
+
 export const MODEL_FAMILIES: readonly ModelFamily[] = [
+  {
+    canonical: "my-glm-flash",
+    label: "my-glm-flash",
+    aliases: ["my-glm-flash", "claude-sonnet-4-6", "claude-opus-4-20250514", "claude-opus-4-8"],
+  },
+  { canonical: "my-glm", label: "my-glm", aliases: ["my-glm", "my-glm-max", "my-glm-max"] },
+  {
+    canonical: "my-qwen",
+    label: "Qwen Local",
+    aliases: [
+      "upstream-my-qwen",
+      "claude-3-5-sonnet-20241022",
+      "claude-3-5-sonnet-latest",
+      "claude-3-opus-20240229",
+      "claude-3-5-haiku-20241022",
+      "claude-3-5-haiku-latest",
+      "claude-3-haiku-20240307",
+      "claude-3-haiku-latest",
+    ],
+  },
+  {
+    canonical: "my-qwen-freeform",
+    label: "Qwen Local Uncensored",
+    aliases: ["upstream-my-qwen-freeform", "claude-haiku-4-5-20251001"],
+  },
+  { canonical: "my-qwen-flash", label: "Qwen Local Flash Next", aliases: [] },
+  { canonical: "my-kimi", label: "my-kimi", aliases: ["claude-opus-4-1-20250805", "claude-opus-5"] },
+  {
+    canonical: "my-ds",
+    label: "DeepSeek V4",
+    aliases: ["my-ds-alt", "upstream-my-ds-legacy", "my-ds-flash"],
+  },
   {
     canonical: "my-glm-flash",
     label: "my-glm-flash",
@@ -41,9 +111,6 @@ export const MODEL_FAMILIES: readonly ModelFamily[] = [
       "my-glm-flash",
       // claude-* CLI-compat routing keys: Claude Code only honours the context
       // window env for `glm-*` names, so the free GLM route ships under these.
-      "claude-sonnet-4-6",
-      "claude-opus-4-20250514",
-      "claude-opus-4-8",
     ],
   },
   {
@@ -54,13 +121,6 @@ export const MODEL_FAMILIES: readonly ModelFamily[] = [
       "my-qwen-flash",
       "upstream-my-qwen",
       "upstream-my-qwen-flash",
-      "claude-3-5-sonnet-20241022",
-      "claude-3-5-sonnet-latest",
-      "claude-3-opus-20240229",
-      "claude-3-5-haiku-20241022",
-      "claude-3-5-haiku-latest",
-      "claude-3-haiku-20240307",
-      "claude-3-haiku-latest",
     ],
   },
   {
@@ -73,10 +133,6 @@ export const MODEL_FAMILIES: readonly ModelFamily[] = [
       "upstream-my-qwen-freeform",
       "upstream-my-qwen-old-freeform",
       "my-qwen-old-freeform",
-      // The uncensored route key: Claude Code needs a claude-* name to apply
-      // its context-window env, so the de-aligned variant ships under the
-      // Haiku 4.5 id (proxy maps it to my-qwen-freeform, not to my-qwen).
-      "claude-haiku-4-5-20251001",
     ],
   },
   {
@@ -97,8 +153,6 @@ export const MODEL_FAMILIES: readonly ModelFamily[] = [
       "my-kimi",
       "kimi",
       "upstream-my-kimi",
-      "claude-opus-4-1-20250805",
-      "claude-opus-5",
     ],
   },
   // ── retired: kept so a still-registered profile reads as 已下架 instead of

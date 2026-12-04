@@ -1,0 +1,67 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Coterm",
+  "version": "1.5.83",
+  "identifier": "io.coterm.app",
+  "build": {
+    "beforeDevCommand": "npm run renderer:dev",
+    "beforeBuildCommand": "npm run renderer:build && npm run build:browser-sidecar && npm run build:live-voice-sidecar",
+    "frontendDist": "../out/renderer",
+    "devUrl": "http://127.0.0.1:18000"
+  },
+  "app": {
+    "enableGTKAppId": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Coterm",
+        "width": 1480,
+        "height": 940,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "backgroundColor": "#081016",
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Coterm contributors",
+    "homepage": "https://github.com/u6vu06Ou/coterm",
+    "license": "MIT",
+    "category": "DeveloperTool",
+    "shortDescription": "Workspace for coding agents, conversations, and terminal panes.",
+    "longDescription": "Coterm brings coding-agent conversations, project workspaces, and interactive terminal panes together in one native desktop application.",
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "priority": "optional"
+      }
+    },
+    "resources": {
+      "../node_modules/smol-toml/dist/index.cjs": "codex-team/smol-toml.cjs",
+      "../tools/codex-team/bridge.mjs": "codex-team/bridge.mjs",
+      "../tools/codex-team/capabilities.mjs": "codex-team/capabilities.mjs",
+      "../tools/codex-team/team_bus.mjs": "codex-team/team_bus.mjs",
+      "../tools/codex-team/codex-team.config.toml.example": "codex-team/codex-team.config.toml.example",
+      "../tools/coterm-at/SKILL.md": "coterm-at/SKILL.md",
+      "../tools/coterm-at/agents-block.md": "coterm-at/agents-block.md",
+      "../tools/claude-agent-sdk-sidecar.mjs": "claude-agent-sdk/claude-agent-sdk-sidecar.mjs",
+      "../node_modules/@anthropic-ai/claude-agent-sdk": "claude-agent-sdk/node_modules/@anthropic-ai/claude-agent-sdk",
+      "../out/browser-sidecar.mjs": "browser/browser-sidecar.mjs",
+      "../node_modules/playwright": "browser/node_modules/playwright",
+      "../node_modules/playwright-core": "browser/node_modules/playwright-core",
+      "../out/live-voice-sidecar.mjs": "live-voice/live-voice-sidecar.mjs",
+      "../node_modules/@livekit/rtc-ffi-bindings": "live-voice/node_modules/@livekit/rtc-ffi-bindings",
+      "../node_modules/@bufbuild/protobuf": "live-voice/node_modules/@bufbuild/protobuf"
+    },
+    "icon": [
+      "../resources/icon.png",
+      "../resources/icon.ico"
+    ]
+  }
+}

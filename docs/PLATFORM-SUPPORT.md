@@ -1,51 +1,45 @@
 # Platform Support
 
-Coterm is **Windows-first**. Other platforms are not blocked from launching,
-but are untested and considered experimental.
+Coterm is **Windows-first**, with a native Rust/Tauri backend on both Windows and Linux.
+The original TypeScript/Electron main process is retained only as parity fixtures and narrow
+plain-Node sidecar inputs; it is not a supported second application runtime.
 
 ## Support matrix
 
 | Platform | Tier | Status |
 |---|---|---|
-| Windows 10/11 | Tier 1 | Fully supported. Official installer (`release/Coterm-<version>-Setup.exe`) via `npm run dist`. |
-| macOS | Tier 2 | Theoretically runs; not officially tested. No installer build. PRs welcome. |
-| Linux | Tier 2 | Theoretically runs; not officially tested. No installer build. PRs welcome. |
+| Windows 10/11 x64 | Tier 1 | ConPTY, pwsh/PowerShell, WebView2 and NSIS paths are retained. Native Windows CI builds/tests are required; this Linux VM does not claim Windows runtime acceptance. |
+| Ubuntu 24.04 x86_64 | Tier 1 | Native portable-pty, login shell, HTTP/WS, `.deb` and AppImage are implemented and exercised by Rust tests, xvfb desktop e2e and packaged smoke. |
+| macOS | Unsupported | Current `coterm-tauri` deliberately supports only Linux and Windows. Do not remove that guard without a real port and test plan. |
 
-## Policy
+## Terminal and shell behavior
 
-No platform-specialisation work is done speculatively (YAGNI). When real
-non-Windows users appear, the points below are where hardening should focus.
+- **Windows:** pwsh 7 → Windows PowerShell 5.1 → cmd, using ConPTY. Windows executable lookup,
+  PowerShell quoting, native paths, Win32 persistent launcher PATH and WebView2 handling stay in
+  `cfg(windows)` modules.
+- **Linux:** the user's login shell (`$SHELL` → passwd entry → `/bin/bash`) starts as a login +
+  interactive shell. bash/zsh/pwsh integration uses OSC marks where available. `portable-pty`
+  replaces the old Node PTY runtime; recovery scrollback is capped at 250K Unicode scalar values.
+- **Provider CLIs:** Rust resolves and spawns `claude`/`codex` with sanitized environments and bounded
+  subprocess ownership. Optional Agent SDK/Playwright/LiveKit Node sidecars are supervised by Rust;
+  they are not Electron children running as Node.
 
-## Platform-specific points
+## Desktop and packaging
 
-- **conpty** — Windows-only pseudoconsole. `src/main/terminal/pty-manager.ts`
-  sets `useConpty: process.platform === "win32"`; on macOS/Linux the underlying
-  `node-pty` falls back to Unix PTYs automatically. No code change needed.
-- **pwsh default shell** — The default terminal profile resolves to PowerShell 7
-  (`pwsh.exe`) on Windows, falling back to Windows PowerShell 5.1. On macOS/Linux
-  the resolver still returns the bare name `pwsh.exe`, which will not resolve
-  unless a `pwsh` binary is on PATH. Until per-platform shell resolution is
-  implemented, macOS/Linux users should select the `bash` or `zsh` profile
-  explicitly when creating a terminal.
-- **CLI executable resolution** — `src/main/providers/executables.ts` already
-  short-circuits on non-Windows (`if (process.platform !== "win32") return name`),
-  so `claude` / `codex` are invoked by bare name on macOS/Linux.
-- **NSIS installer** — `electron-builder` is configured for `--win nsis`
-  (`npm run dist`). There is no DMG / AppImage / deb build target. macOS/Linux
-  users must run from source (`npm run dev`) or build their own packaging.
-- **PowerShell build scripts** — `scripts/generate-icon.ps1`,
-  `scripts/generate-codex-protocol.ps1`, `scripts/coterm-host.ps1`, and
-  `scripts/coterm-host-hidden.vbs` are Windows-only build/hosting helpers. They
-  are not required to run the app from source on macOS/Linux (icon generation
-  and installer packaging are Windows-only concerns).
+- Windows uses WebView2 and Tauri NSIS artifacts. `npm run dist` selects stable/beta from the version;
+  `npm run dist:beta` and `npm run dist:stable` are explicit alternatives. Channel userData and the
+  default Agent API port remain isolated, and uninstall does not delete app data.
+- Linux uses WebKitGTK 2.34+ (Ubuntu 24.04 satisfies this). `npm run tauri:build:linux` produces `.deb`
+  and AppImage. `scripts/verify-linux-bundles.sh` and `scripts/smoke-linux-package.sh` inspect and run
+  real packaged payloads.
+- `src-tauri/src/desktop_window.rs` owns platform window behavior. `src-tauri/src/lib.rs` owns the one
+  canonical `ai-terminal.sqlite` repository shared by desktop, Web and Agent transports.
+- `scripts/generate-icon.ps1`, `scripts/generate-codex-protocol.ps1`, `scripts/coterm-host.ps1` and
+  `scripts/coterm-host-hidden.vbs` are Windows-only utilities, not prerequisites for Linux development.
 
-## Startup behaviour on non-Windows
+## CI and evidence limits
 
-`src/main/index.ts` does **not** block startup on non-Windows platforms. It
-emits a single `logger.warn` line at bootstrap so the experimental status is
-visible in `<userData>/logs/coterm.log`:
-
-> Platform compatibility: Coterm is Windows-first. macOS/Linux support is
-> experimental and untested.
-
-Windows behaviour is unchanged — the warning branch is skipped entirely.
+`.github/workflows/rust-port.yml` is the native Ubuntu + Windows test/build matrix. Until that matrix
+and manual Windows acceptance have run, Windows-specific behavior is source-audited/configured rather
+than claimed as locally verified. Existing MinGW cross-link limitations are tracked in
+`docs/rust-port/BLOCKED.md`; they are not converted into skipped Linux failures or false passes.

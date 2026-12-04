@@ -1,4 +1,24 @@
+import type { UsageUnavailableReason } from "@shared/types";
+
 export type UsageLevel = "none" | "cool" | "warn" | "crit";
+
+export type UsageUnavailableMessageKey =
+  | "usage.hud.unavailable.notLoggedIn"
+  | "usage.hud.unavailable.noUsageData"
+  | "usage.hud.unavailable.networkUnavailable"
+  | "usage.hud.unavailable.generic";
+
+/** Stable wire reasons stay separate from their localized explanations. */
+export function usageUnavailableMessageKey(
+  reason: UsageUnavailableReason,
+): UsageUnavailableMessageKey {
+  switch (reason) {
+    case "not-logged-in": return "usage.hud.unavailable.notLoggedIn";
+    case "no-usage-data": return "usage.hud.unavailable.noUsageData";
+    case "network-unavailable": return "usage.hud.unavailable.networkUnavailable";
+    case "unavailable": return "usage.hud.unavailable.generic";
+  }
+}
 
 /** Clamp provider used% into the 0-100 used quota displayed by the HUD. */
 export function usedQuota(usedPercent: number | null | undefined): number | null {

@@ -1,3 +1,13 @@
+/** Mobile controls target the visible pane. A selected remote tab deliberately
+ * clears the local selection, so using only selectedTerminalId disables Enter
+ * and every phone key whenever a remote pane is active. */
+export function resolveActiveInputTerminalId(
+  selectedRemoteKey: string | null,
+  selectedLocalTerminalId: string | null,
+): string | null {
+  return selectedRemoteKey ?? selectedLocalTerminalId;
+}
+
 export function shouldSendMobileTileSelection(
   targetTerminalId: string,
   activeTerminalId: string | null,

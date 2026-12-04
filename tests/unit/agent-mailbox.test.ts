@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { join } from "node:path";
 import { AppEventBus } from "../../src/main/core/event-bus";
 import {
   AgentMailbox,
@@ -431,8 +432,8 @@ describe("who", () => {
     h.mailbox.onSpawn({ terminalId: "tB", isAgent: true, agentProfile: "codex" });
     h.mailbox.onSpawn({ terminalId: "tS", isAgent: false, agentProfile: null });
     h.states.set("tA", "done");
-    h.contexts.set("tA", { agentProfile: "claude", cwd: "D:\\Coterm", projectId: "p" });
-    h.contexts.set("tB", { agentProfile: "codex", cwd: "D:\\work\\proj", projectId: "p" });
+    h.contexts.set("tA", { agentProfile: "claude", cwd: join("D", "Coterm"), projectId: "p" });
+    h.contexts.set("tB", { agentProfile: "codex", cwd: join("D", "work", "proj"), projectId: "p" });
     const first = h.mailbox.who("tA");
     expect(first.selfHandle).toBe("claude-1");
     expect(first.rows).toEqual([

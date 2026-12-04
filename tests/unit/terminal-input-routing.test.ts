@@ -169,7 +169,7 @@ describe("terminal input routing — production handlers (#14 retry)", () => {
     expect(routeCustomKey(keyEvent({ key: "x" }), makeRoutingProbe().actions)).toBe(true);
   });
 
-  it("ctrl+wheel font-zoom consumes; plain wheel is left to xterm", () => {
+  it("ctrl+wheel font-zoom consumes before the linear wheel owner", () => {
     let fontSize = 14;
     const actions = {
       getFontSize: () => fontSize,
@@ -190,7 +190,8 @@ describe("terminal input routing — production handlers (#14 retry)", () => {
     routeCtrlWheelZoom(zero, actions);
     expect(fontSize).toBe(14);
     expect(zero.prevented).toBe(1);
-    // Plain wheel is NOT ours — xterm scrolls natively.
+    // The zoom router declines plain wheel; TerminalDock's capture handler
+    // consumes it next so xterm's native listener never double-scrolls.
     const plain = makeWheelEvent(false, -120);
     expect(routeCtrlWheelZoom(plain, actions)).toBe(false);
     expect(plain.prevented).toBe(0);

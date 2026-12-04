@@ -35,7 +35,7 @@ export type ProviderProfileId = z.infer<typeof providerProfileIdSchema>;
 // hand-written branches that ignore the table. Stage 2 (codex half) lifted
 // the old codex- prefix ban: the four codex if-chains are tableized
 // (shared/codex-profiles.ts) so codex-harness custom profiles are now legal.
-const RESERVED_CUSTOM_PROFILE_IDS = new Set(["claude-official", "codex-official", "gemini", "council"]);
+const RESERVED_CUSTOM_PROFILE_IDS = new Set(["claude-official", "codex-official", "gemini", "council", "agy"]);
 
 const customProfileEntrySchema = z.object({
   configProfile: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).optional(),
@@ -74,7 +74,7 @@ export const customProfilesSchema = z.record(
     }
     return true;
   },
-  "Custom profile ids cannot shadow claude-official / codex-official / gemini / council.",
+  "Custom profile ids cannot shadow claude-official / codex-official / gemini / council / agy.",
 );
 
 export type CustomProfileEntry = z.infer<typeof customProfileEntrySchema>;
@@ -947,13 +947,24 @@ export const usageSlotSchema = z.object({
   updatedAt: z.number().nullable(),
   source: z.enum(["claude", "codex"]),
 });
+export const usageUnavailableReasonSchema = z.enum([
+  "not-logged-in",
+  "no-usage-data",
+  "network-unavailable",
+  "unavailable",
+]);
 export const usageSnapshotSchema = z.object({
   claude5h: usageSlotSchema.nullable(),
   claude7d: usageSlotSchema.nullable(),
   codex7d: usageSlotSchema.nullable(),
   fetchedAt: z.number().int(),
+  // Optional for wire compatibility with older hosts/parity fixtures. New Rust
+  // hosts omit these while data is usable and set a stable reason otherwise.
+  claudeUnavailableReason: usageUnavailableReasonSchema.nullable().optional(),
+  codexUnavailableReason: usageUnavailableReasonSchema.nullable().optional(),
 });
 export type UsageSlot = z.infer<typeof usageSlotSchema>;
+export type UsageUnavailableReason = z.infer<typeof usageUnavailableReasonSchema>;
 export type UsageSnapshot = z.infer<typeof usageSnapshotSchema>;
 
 // Type-only schema: never used for runtime parse, only consumed via z.infer for

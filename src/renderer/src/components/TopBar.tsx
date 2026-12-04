@@ -29,8 +29,9 @@ import { themeTogglePatch } from "../store/settings-patches";
 import { useI18n } from "../i18n";
 import type { PtyState } from "@shared/types";
 import { buildStopPayload } from "./terminal-recovery";
-import { resolveVoiceTargetTerminalId, shouldSendMobileTileSelection } from "./topbar-logic";
+import { resolveActiveInputTerminalId, resolveVoiceTargetTerminalId, shouldSendMobileTileSelection } from "./topbar-logic";
 import { buildMobilePasteData, mobileInputController } from "./mobile/mobile-input-controller";
+import { forceResolveCompositionForSend } from "./mobile/mobile-composer-submit";
 import { readMobileInputMode, writeMobileInputMode, type MobileInputMode } from "./mobile/mobile-input-mode";
 import { normalizeVoiceFinal, shouldCommitVoiceFinal, useVoiceInput, type VoiceCommitRecord, type VoiceError } from "./voice-input";
 import {
@@ -48,6 +49,10 @@ import { MOBILE_LAYOUT_QUERY } from "./terminal-responsive";
  * system. */
 const VOICE_LONG_PRESS_MS = 450;
 import { marqueeDurationSeconds, shortCwd, shouldMarqueeSessionSummary } from "./terminal-display-title";
+import { prepareUploadImage } from "./upload-image";
+import { RemoteTabStrip } from "../remote/RemoteTabStrip";
+import { selectRemoteTerminal, useRemoteStore } from "../remote/store";
+import { writeTerminalPaneInput } from "../terminal-input";
 
 /**
  * The recap ticker that lives in the blank space of the mobile PTY switcher
@@ -134,33 +139,6 @@ function MobileRecapMarquee({ text }: { text: string }): React.JSX.Element {
   );
 }
 
-/** Resize an image file down to a max dimension and re-encode as JPEG so the
- *  base64 payload stays under the web-server's 1MB MAX_BODY_BYTES limit. */
-async function resizeImage(
-  file: File,
-  maxDim = 1568,
-  quality = 0.85,
-): Promise<{ dataBase64: string; mimeType: "image/jpeg" }> {
-  const bitmap = await createImageBitmap(file);
-  let { width, height } = bitmap;
-  if (width > maxDim || height > maxDim) {
-    const scale = maxDim / Math.max(width, height);
-    width = Math.round(width * scale);
-    height = Math.round(height * scale);
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D context unavailable.");
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  const dataUrl = canvas.toDataURL("image/jpeg", quality);
-  const comma = dataUrl.indexOf(",");
-  const dataBase64 = dataUrl.slice(comma + 1);
-  bitmap.close?.();
-  return { dataBase64, mimeType: "image/jpeg" };
-}
-
 /**
  * 日月版型切換：新主題從按鈕位置畫圓擴散出來（View Transition）。
  * 直接先改 <html data-theme> 讓快照立刻是新樣子，設定稍後由 App 寫回同一個值。
@@ -217,7 +195,11 @@ export function TopBar(): React.JSX.Element {
   const { t } = useI18n();
   // TODO(overhaul): dockLayout is added to the store by T3 (app-store owner).
   // Until then this references a field that does not yet exist on AppState.
-  const activeTerminalId = dockLayout.selectedTerminalId;
+  const selectedRemoteKey = useRemoteStore((state) => state.selectedKey);
+  const remoteTabs = useRemoteStore((state) => state.tabs);
+  const selectedRemoteTab = remoteTabs.find((tab) => tab.key === selectedRemoteKey);
+  const activeTerminalId = selectedRemoteKey ? null : dockLayout.selectedTerminalId;
+  const activeInputTerminalId = resolveActiveInputTerminalId(selectedRemoteKey, dockLayout.selectedTerminalId);
   const readAloudStatus = useReadAloudStatus(activeTerminalId ?? "");
   useEffect(() => {
     const tray = tabTrayRef.current;
@@ -289,7 +271,9 @@ export function TopBar(): React.JSX.Element {
   }, []);
   // Recap first (that is what the ticker is for); the header summary is the
   // fallback until the provider has written one.
-  const activeSessionSummary = activeTerminalId ? sessionSummaries[activeTerminalId] : undefined;
+  const activeSessionSummary = selectedRemoteKey
+    ? sessionSummaries[selectedRemoteKey]
+    : activeTerminalId ? sessionSummaries[activeTerminalId] : undefined;
   useEffect(() => {
     tabTrayRef.current?.querySelector(".topbar-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTerminalId, dockLayout.tiles.length]);
@@ -298,20 +282,39 @@ export function TopBar(): React.JSX.Element {
     : null;
 
   const sendKey = (data: string): void => {
-    if (!activeTerminalId) return;
+    if (!activeInputTerminalId) return;
     if (data === "\r" && (enterInFlight.current || pasteInFlight.current || mobileInputController.getSnapshot().state.status === "submitting")) return;
-    const terminalId = activeTerminalId;
+    const terminalId = activeInputTerminalId;
     if (data === "\r") enterInFlight.current = true;
-    void window.aiTerminal.writeTerminal({ terminalId, data }).then(() => {
+    void writeTerminalPaneInput({ terminalId, data }).then(() => {
       if (data === "\r") mobileInputController.markEntered(terminalId);
     }).finally(() => { if (data === "\r") enterInFlight.current = false; });
   };
   // STOP: exactly one \x03 to the active PTY. Does not close the tile or kill
   // Coterm (design §4). buildStopPayload makes the \x03-only contract explicit.
   const sendStop = (): void => {
-    if (!activeTerminalId) return;
-    const payload = buildStopPayload(activeTerminalId);
-    void window.aiTerminal.writeTerminal(payload);
+    if (!activeInputTerminalId) return;
+    const payload = buildStopPayload(activeInputTerminalId);
+    void writeTerminalPaneInput(payload);
+  };
+  const handleMobileEnter = (): void => {
+    const draft = activeInputTerminalId
+      ? mobileComposer.draftsByTerminal[activeInputTerminalId] ?? ""
+      : "";
+    if (!activeInputTerminalId || mobileComposer.state.status === "closed" || !draft) {
+      sendKey("\r");
+      return;
+    }
+    // ENTER sends typed text too, not only a previously pasted draft. Await
+    // the pane-aware write before CR so the visible words are never stranded
+    // in the composer while the remote shell receives only Return.
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      '[data-action-id="topbar.mobile.paste-fallback.textarea"]',
+    );
+    forceResolveCompositionForSend(activeInputTerminalId, textarea?.value ?? draft);
+    void mobileInputController.submit(writeTerminalPaneInput).then((submitted) => {
+      if (submitted) sendKey("\r");
+    });
   };
 
   const [keysOpen, setKeysOpen] = useState(false);
@@ -342,8 +345,8 @@ export function TopBar(): React.JSX.Element {
     mobileInputController.open({ terminalId, reason });
   }, []);
   const pasteFromClipboard = (): void => {
-    if (!activeTerminalId) return;
-    const terminalId = activeTerminalId;
+    if (!activeInputTerminalId) return;
+    const terminalId = activeInputTerminalId;
     const clipboard = navigator.clipboard;
     if (!clipboard?.readText) {
       setKeysOpen(false);
@@ -361,7 +364,7 @@ export function TopBar(): React.JSX.Element {
           if (readMobileInputMode() === "direct") {
             if (pasteInFlight.current) return;
             pasteInFlight.current = true;
-            await window.aiTerminal.writeTerminal({ terminalId, data: buildMobilePasteData(text), source: "mobile-composer" })
+            await writeTerminalPaneInput({ terminalId, data: buildMobilePasteData(text), source: "mobile-composer" })
               .then(() => mobileInputController.recordPasted(terminalId, text))
               .finally(() => { pasteInFlight.current = false; });
           } else {
@@ -379,9 +382,9 @@ export function TopBar(): React.JSX.Element {
       });
   };
   const toggleReader = (): void => {
-    if (!activeTerminalId) return;
+    if (!activeInputTerminalId) return;
     setKeysOpen(false);
-    window.dispatchEvent(new CustomEvent("coterm:reader-toggle", { detail: { terminalId: activeTerminalId } }));
+    window.dispatchEvent(new CustomEvent("coterm:reader-toggle", { detail: { terminalId: activeInputTerminalId } }));
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -392,7 +395,7 @@ export function TopBar(): React.JSX.Element {
     event.target.value = "";
     if (!file || !activeTerminalId) return;
     try {
-      const { dataBase64, mimeType } = await resizeImage(file);
+      const { dataBase64, mimeType } = await prepareUploadImage(file);
       const result = await window.aiTerminal.saveUpload({
         name: file.name || `upload-${Date.now()}.jpg`,
         mimeType,
@@ -558,10 +561,10 @@ export function TopBar(): React.JSX.Element {
             title={t("topbar.keys.toggle")}
             aria-haspopup="menu"
             aria-expanded={keysOpen}
-            disabled={tiles.length === 0}
+            disabled={tiles.length === 0 && remoteTabs.length === 0}
             onClick={() => setKeysOpen((v) => !v)}
           >
-            <span className="mobile-menu-pty-label">PTY {tiles.length > 0 ? activeIndex + 1 : "—"}</span>
+            <span className="mobile-menu-pty-label">{selectedRemoteTab?.machineName ?? `PTY ${tiles.length > 0 ? activeIndex + 1 : "—"}`}</span>
             {visibleMobileSessionSummary && (
               <MobileRecapMarquee text={visibleMobileSessionSummary} />
             )}
@@ -578,11 +581,19 @@ export function TopBar(): React.JSX.Element {
                   ptyStates[tile.terminalId] ?? null,
                   (terminalId) => {
                     mobileInputController.close("terminal-switch");
+                    selectRemoteTerminal(null);
                     selectMobileTile(terminalId);
                     setKeysOpen(false);
                   },
                   t("topbar.switcher.title", { n: i + 1, solo: "" }),
                 ))}
+                <RemoteTabStrip
+                  summaries={sessionSummaries}
+                  onSelect={() => {
+                    mobileInputController.close("terminal-switch");
+                    setKeysOpen(false);
+                  }}
+                />
               </div>
               <div className="mobile-menu-section-label">TOOLS</div>
               <button
@@ -603,26 +614,26 @@ export function TopBar(): React.JSX.Element {
                   : readAloudStatus === "playing" ? t("dock.readAloud.stop") : t("dock.readAloud.toggle")}
               </button>
               <div className="mobile-keys-tray">
-                <button data-action-id="topbar.mobile.stop" type="button" className="mobile-dock-btn mobile-key-stop" title={t("topbar.keys.stop")} disabled={!activeTerminalId} onClick={sendStop}>
+                <button data-action-id="topbar.mobile.stop" type="button" className="mobile-dock-btn mobile-key-stop" title={t("topbar.keys.stop")} disabled={!activeInputTerminalId} onClick={sendStop}>
                   <span className="mobile-key-label">STOP</span>
                 </button>
-                <button data-action-id="topbar.mobile.key.up" type="button" className="mobile-dock-btn" title={t("topbar.keys.up")} disabled={!activeTerminalId} onClick={() => sendKey("\x1b[A")}><ArrowUp size={16} /></button>
-                <button data-action-id="topbar.mobile.key.down" type="button" className="mobile-dock-btn" title={t("topbar.keys.down")} disabled={!activeTerminalId} onClick={() => sendKey("\x1b[B")}><ArrowDown size={16} /></button>
-                <button data-action-id="topbar.mobile.key.left" type="button" className="mobile-dock-btn" title={t("topbar.keys.left")} disabled={!activeTerminalId} onClick={() => sendKey("\x1b[D")}><ArrowLeft size={16} /></button>
-                <button data-action-id="topbar.mobile.key.right" type="button" className="mobile-dock-btn" title={t("topbar.keys.right")} disabled={!activeTerminalId} onClick={() => sendKey("\x1b[C")}><ArrowRight size={16} /></button>
-                <button data-action-id="topbar.mobile.key.escape" type="button" className="mobile-dock-btn" title={t("topbar.keys.esc")} disabled={!activeTerminalId} onClick={() => sendKey("\x1b")}><span className="mobile-key-label">Esc</span></button>
-                <button data-action-id="topbar.mobile.key.tab" type="button" className="mobile-dock-btn" title={t("topbar.keys.tab")} disabled={!activeTerminalId} onClick={() => sendKey("\t")}><span className="mobile-key-label">Tab</span></button>
+                <button data-action-id="topbar.mobile.key.up" type="button" className="mobile-dock-btn" title={t("topbar.keys.up")} disabled={!activeInputTerminalId} onClick={() => sendKey("\x1b[A")}><ArrowUp size={16} /></button>
+                <button data-action-id="topbar.mobile.key.down" type="button" className="mobile-dock-btn" title={t("topbar.keys.down")} disabled={!activeInputTerminalId} onClick={() => sendKey("\x1b[B")}><ArrowDown size={16} /></button>
+                <button data-action-id="topbar.mobile.key.left" type="button" className="mobile-dock-btn" title={t("topbar.keys.left")} disabled={!activeInputTerminalId} onClick={() => sendKey("\x1b[D")}><ArrowLeft size={16} /></button>
+                <button data-action-id="topbar.mobile.key.right" type="button" className="mobile-dock-btn" title={t("topbar.keys.right")} disabled={!activeInputTerminalId} onClick={() => sendKey("\x1b[C")}><ArrowRight size={16} /></button>
+                <button data-action-id="topbar.mobile.key.escape" type="button" className="mobile-dock-btn" title={t("topbar.keys.esc")} disabled={!activeInputTerminalId} onClick={() => sendKey("\x1b")}><span className="mobile-key-label">Esc</span></button>
+                <button data-action-id="topbar.mobile.key.tab" type="button" className="mobile-dock-btn" title={t("topbar.keys.tab")} disabled={!activeInputTerminalId} onClick={() => sendKey("\t")}><span className="mobile-key-label">Tab</span></button>
                 <button data-action-id="topbar.mobile.refresh" type="button" className="mobile-dock-btn mobile-key-refresh" title={t("topbar.refresh.title")} disabled={!activeTerminalId} onClick={() => { if (activeTerminalId) requestTerminalRecovery(activeTerminalId, "mobile-refresh"); }}><RefreshCw size={16} /></button>
-                <button data-action-id="topbar.mobile.input.open" type="button" className="mobile-dock-btn mobile-key-input" title={t("topbar.input.mode.toggle")} aria-label={t("topbar.input.mode.toggle")} disabled={!activeTerminalId} onClick={() => {
-                  if (!activeTerminalId) return;
+                <button data-action-id="topbar.mobile.input.open" type="button" className="mobile-dock-btn mobile-key-input" title={t("topbar.input.mode.toggle")} aria-label={t("topbar.input.mode.toggle")} disabled={!activeInputTerminalId} onClick={() => {
+                  if (!activeInputTerminalId) return;
                   const next: MobileInputMode = inputMode === "composer" ? "direct" : "composer";
                   writeMobileInputMode(next);
                   setKeysOpen(false);
-                  if (next === "composer") openMobileComposer(activeTerminalId, "toolbar");
-                  else window.dispatchEvent(new CustomEvent("coterm:focus-pty", { detail: { terminalId: activeTerminalId } }));
+                  if (next === "composer") openMobileComposer(activeInputTerminalId, "toolbar");
+                  else window.dispatchEvent(new CustomEvent("coterm:focus-pty", { detail: { terminalId: activeInputTerminalId } }));
                 }}>{inputMode === "composer" ? t("topbar.input.mode.composer") : t("topbar.input.mode.direct")}</button>
-                <button data-action-id="topbar.mobile.paste" type="button" className="mobile-dock-btn mobile-key-paste" title={t("topbar.keys.paste")} disabled={!activeTerminalId} onClick={pasteFromClipboard}><Clipboard size={16} /></button>
-                <button data-action-id="topbar.mobile.reader.toggle" type="button" className="mobile-dock-btn mobile-key-copy" title={t("dock.reader.toggle")} aria-label={t("dock.reader.toggle")} disabled={!activeTerminalId} onClick={toggleReader}><Eye size={16} /></button>
+                <button data-action-id="topbar.mobile.paste" type="button" className="mobile-dock-btn mobile-key-paste" title={t("topbar.keys.paste")} disabled={!activeInputTerminalId} onClick={pasteFromClipboard}><Clipboard size={16} /></button>
+                <button data-action-id="topbar.mobile.reader.toggle" type="button" className="mobile-dock-btn mobile-key-copy" title={t("dock.reader.toggle")} aria-label={t("dock.reader.toggle")} disabled={!activeInputTerminalId} onClick={toggleReader}><Eye size={16} /></button>
                 <button data-action-id="topbar.mobile.attach.open" type="button" className="mobile-dock-btn" title={t("topbar.keys.attach")} disabled={!activeTerminalId} onClick={() => fileInputRef.current?.click()}><Paperclip size={16} /></button>
               </div>
             </div>
@@ -633,8 +644,8 @@ export function TopBar(): React.JSX.Element {
           type="button"
           className="mobile-dock-btn mobile-key-enter"
           title={t("topbar.enter.title")}
-          disabled={!activeTerminalId || mobileComposer.state.status === "submitting"}
-          onClick={() => sendKey("\r")}
+          disabled={!activeInputTerminalId || mobileComposer.state.status === "submitting"}
+          onClick={handleMobileEnter}
         >
           <CornerDownLeft size={17} />
         </button>
@@ -682,6 +693,7 @@ export function TopBar(): React.JSX.Element {
                   title={title}
                   aria-label={title}
                   onClick={() => {
+                    selectRemoteTerminal(null);
                     if (isExclusive) {
                       void setExclusive(null);
                     } else {
@@ -706,13 +718,17 @@ export function TopBar(): React.JSX.Element {
                 data-action-id="topbar.terminal.show-all"
                 className="topbar-switcher-btn"
                 title={t("topbar.switcher.showAll")}
-                onClick={() => void setExclusive(null)}
+                onClick={() => {
+                  selectRemoteTerminal(null);
+                  void setExclusive(null);
+                }}
               >
                 <Expand size={14} />
               </button>
             )}
           </div>
         )}
+        <RemoteTabStrip summaries={sessionSummaries} />
       </div>
       <div className="topbar-right">
         {/* ponytail: mobile refresh — add a slot to the mobile-dock-bar grid

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check as CheckIcon, Copy as CopyIcon, Search as SearchIcon, X as XIcon } from "lucide-react";
 import type { PtyState, TerminalTranscript, TerminalTranscriptMessage } from "@shared/types";
+import { cleanReadingCopy } from "@shared/value";
 import { useI18n } from "../../i18n";
 import { isSearchOpenShortcut, resolveSearchInputAction } from "../terminal-search-key";
 import { ptySignalTone } from "../pty-state-label";
@@ -9,13 +10,14 @@ import { buildSearchCorpus, clampActiveHit, collectMatchOffsets, collectNodeMatc
 import { activeTurnTick, layoutTurnTicks, ticksEqual, TURN_RAIL_MIN_GAP, TURN_RAIL_MIN_HIT_PX } from "./terminal-reader-turns";
 import type { TurnTick, TurnTickInput } from "./terminal-reader-turns";
 import { ConversationReader } from "./ConversationReader";
-import { buildCopyAllText, keepFinalTurnOutputs, pinchReaderFontSize, readerPendingEchoSettled, terminalReaderController } from "./terminal-reader-state";
+import { buildCopyAllText, keepFinalTurnOutputs, pinchReaderFontSize, terminalReaderController } from "./terminal-reader-state";
 import { captureReaderViewportAnchor, restoreReaderViewportScrollTop, type ReaderViewportAnchor } from "./terminal-reader-viewport";
 import { mergeTranscriptMessages } from "./terminal-reader-merge";
 import { copyTextToClipboard } from "./clipboard";
 import { mobileInputController } from "../mobile/mobile-input-controller";
 import { useComposerFocusOwnership } from "../mobile/use-composer-focus";
 import { forceResolveCompositionForSend } from "../mobile/mobile-composer-submit";
+import { writeTerminalPaneInput } from "../../terminal-input";
 
 const STATUS_LABELS: Record<string, string> = {
   loading: "讀取對話中…",
@@ -104,23 +106,7 @@ export function TerminalReaderOverlay({
   const readerComposerOpen = isPhone && reader.open && active;
   const composerDraft = composerSnapshot.draftsByTerminal[terminalId] ?? "";
   const pasted = composerSnapshot.pastedByTerminal[terminalId];
-  const pastedEntered = pasted?.entered === true;
-  const pastedEnteredAt = pasted?.enteredAt;
   const composerError = composerSnapshot.error;
-  const transcriptForBaselineRef = useRef<TerminalTranscriptMessage[]>(messages);
-  const [pendingEchoBaseline, setPendingEchoBaseline] = useState<number | null>(null);
-
-  // Snapshot transcript position at Enter, not a wall clock shared with the
-  // phone. The ref preserves the latest commit for the flip effect without
-  // making every later transcript append reset the baseline.
-  useEffect(() => {
-    transcriptForBaselineRef.current = messages;
-  }, [messages]);
-  useEffect(() => {
-    queueMicrotask(() => setPendingEchoBaseline(
-      pastedEntered ? transcriptForBaselineRef.current.length : null,
-    ));
-  }, [pastedEntered, pastedEnteredAt, terminalId]);
 
   // Reader focus ownership: identical reclaim/rebind machinery as the floating
   // composer, except focusOnOpen=false — opening reading mode must NOT pop the
@@ -207,7 +193,7 @@ export function TerminalReaderOverlay({
     // Send tap = explicit final intent: resolves a still-marked dictation
     // composition and takes the textarea's live text (mobile-composer-submit).
     if (fromSendButton) forceResolveCompositionForSend(terminalId, composerTextareaRef.current?.value ?? null);
-    void mobileInputController.submit((input) => window.aiTerminal.writeTerminal(input)).then((ok) => {
+    void mobileInputController.submit(writeTerminalPaneInput).then((ok) => {
       if (!ok) return;
       // submit() closes the controller on success (the floating composer wants
       // that); the reader's input stays on screen, so own the terminal again.
@@ -231,7 +217,7 @@ export function TerminalReaderOverlay({
     previousContentRef.current = shownMessages;
   }, [shownMessages]);
   const handleCopyAll = useCallback((): void => {
-    const text = shownMessages ? buildCopyAllText(shownMessages) : rawText;
+    const text = shownMessages ? buildCopyAllText(shownMessages) : cleanReadingCopy(rawText);
     if (!text) return;
     void copyTextToClipboard(text).then((ok) => {
       setCopyAllState(ok ? "ok" : "error");
@@ -824,7 +810,7 @@ export function TerminalReaderOverlay({
             <p className="terminal-reader-status" role="status">{statusText ?? "Reader 狀態未知。"}</p>
           </div>
         )}
-        {isPhone && pasted && !readerPendingEchoSettled(pasted, messages, pendingEchoBaseline ?? messages.length) && (
+        {isPhone && pasted && !(pasted.entered && (shownMessages ?? []).some((message) => message.role === "user" && message.text.trim() === pasted.text.trim())) && (
           <article className="terminal-reader-message terminal-reader-user terminal-reader-local-input">
             <div className="terminal-reader-message-label" role="status">{pasted.entered ? "你 · 已按 ENTER，等待紀錄" : "你 · 已貼入，尚未送出"}</div>
             <p className="terminal-reader-message-text">{pasted.text}</p>

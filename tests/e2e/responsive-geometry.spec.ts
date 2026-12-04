@@ -18,6 +18,7 @@ const terminalIds = [
 let server: RunningWebServer;
 let baseUrl: string;
 let transcriptMessages: TerminalTranscriptMessage[] = [];
+let useSunTerminalTheme = false;
 
 test.beforeAll(async () => {
   const now = new Date().toISOString();
@@ -83,9 +84,9 @@ test.beforeAll(async () => {
       // agentapi, browser flags, …) arrive with their defaults instead of
       // crashing the renderer the first time it reads them (#52 regression).
       getSettings: () => appSettingsSchema.parse({
-        theme: "dark",
+        theme: useSunTerminalTheme ? "light" : "dark",
         codeTheme: "github-dark",
-        terminalTheme: "github-dark",
+        terminalTheme: useSunTerminalTheme ? "auto" : "github-dark",
         locale: "zh-TW",
         terminalFontSize: 14,
         defaultProvider: "codex-official",
@@ -261,6 +262,75 @@ test("reader announces new messages without moving the history being read", asyn
   }
 });
 
+test("reader shows a reply that arrives after the 200-message window is full", async ({ browser }) => {
+  // 2026-11-30: a long Claude pane kept showing the user's last prompt; the
+  // agent's reply only appeared after an app restart. The transcript keeps the
+  // newest 200 messages, so every poll slides the window by one. Each message
+  // must keep its own id while it slides (ids are React keys).
+  const message = (n: number): TerminalTranscriptMessage => ({
+    id: `claude-${n}`,
+    role: n % 2 ? "assistant" : "user",
+    text: n === 201 ? "The agent's final conclusion." : `Long session message ${n}.`,
+    timestamp: null,
+    ...(n % 2 ? { endsTurn: true } : {}),
+  });
+  const windowEndingAt = (last: number) => Array.from({ length: 200 }, (_, i) => message(last - 199 + i));
+  transcriptMessages = windowEndingAt(200);
+  const { context, page } = await openTouchPage(browser);
+  try {
+    await page.goto(baseUrl);
+    await page.locator(".boot-screen").waitFor({ state: "detached" });
+    await page.locator('[data-action-id="topbar.mobile.keys.toggle"]').click();
+    await page.locator('[data-action-id="topbar.mobile.reader.toggle"]').click();
+    const rows = page.locator(".terminal-reader-message");
+    await expect(rows).toHaveCount(200);
+    await expect(rows.last()).toContainText("Long session message 200.");
+    transcriptMessages = windowEndingAt(201);
+    await expect(rows.last()).toContainText("The agent's final conclusion.", { timeout: 15_000 });
+    await expect(rows).toHaveCount(200);
+    await expect(rows.first()).toContainText("Long session message 2.");
+  } finally {
+    transcriptMessages = [];
+    await context.close();
+  }
+});
+
+test("reader keeps one row per message when a transcript repeats message ids", async ({ browser }) => {
+  // What the pre-fix Rust reader sent past 200 messages: every newer message
+  // reused the id "claude-200". React keys rows by id, so old rows were never
+  // removed (the DOM grew past the transcript) and the newest reply could sit
+  // behind a stale copy of the user's prompt until the app restarted.
+  const rustWindow = (last: number): TerminalTranscriptMessage[] => Array.from({ length: 200 }, (_, i): TerminalTranscriptMessage => {
+    const n = last - 199 + i;
+    return {
+      id: `claude-${Math.min(n, 200)}`,
+      role: n % 2 ? "assistant" : "user",
+      text: `Long session message ${n}.`,
+      timestamp: null,
+      ...(n % 2 ? { endsTurn: true } : {}),
+    };
+  });
+  transcriptMessages = rustWindow(230);
+  const { context, page } = await openTouchPage(browser);
+  try {
+    await page.goto(baseUrl);
+    await page.locator(".boot-screen").waitFor({ state: "detached" });
+    await page.locator('[data-action-id="topbar.mobile.keys.toggle"]').click();
+    await page.locator('[data-action-id="topbar.mobile.reader.toggle"]').click();
+    const rows = page.locator(".terminal-reader-message");
+    await expect(rows).toHaveCount(200);
+    for (const last of [231, 232]) {
+      transcriptMessages = rustWindow(last);
+      await expect(rows.last()).toContainText(`Long session message ${last}.`, { timeout: 15_000 });
+      await expect(rows).toHaveCount(200);
+      await expect(rows.first()).toContainText(`Long session message ${last - 199}.`);
+    }
+  } finally {
+    transcriptMessages = [];
+    await context.close();
+  }
+});
+
 function collectRpcMethods(page: Page): string[] {
   const methods: string[] = [];
   page.on("request", (request) => {
@@ -286,6 +356,58 @@ async function openTouchPage(browser: Browser): Promise<{ context: BrowserContex
   });
   return { context, page: await context.newPage() };
 }
+
+test("phone fallback fonts keep natural cells when WebGL is unavailable", async ({ browser }) => {
+  useSunTerminalTheme = true;
+  const { context, page } = await openTouchPage(browser);
+  await context.addInitScript(() => {
+    const nativeGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "getContext")!.value;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+      return Reflect.apply(nativeGetContext, this, [type, ...args]);
+    } as typeof nativeGetContext;
+    // Model a phone: none of the Windows/desktop monospace faces exists, while
+    // a proportional CJK face does. A failed local() source makes the named
+    // desktop faces unavailable even on a developer machine that has them.
+    const style = document.createElement("style");
+    style.textContent = `
+      @font-face { font-family: "Cascadia Code Variable"; src: local("__missing_cascadia__"); }
+      @font-face { font-family: "Cascadia Mono"; src: local("__missing_cascadia_mono__"); }
+      @font-face { font-family: "Consolas"; src: local("__missing_consolas__"); }
+      @font-face { font-family: "Noto Sans TC"; src: local("Liberation Sans"); }
+      @font-face { font-family: "Noto Sans TC Variable"; src: local("Liberation Sans"); }
+    `;
+    (document.head ?? document.documentElement).appendChild(style);
+  });
+  try {
+    await page.route(/cascadia[^/]*\.woff2?(\?.*)?$/i, async (route) => route.abort("failed"));
+    await page.goto(baseUrl);
+    await page.locator(".boot-screen").waitFor({ state: "detached" });
+    await expect(page.locator(".xterm-rows")).toContainText("PTY2");
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(500);
+    const metrics = await page.locator(".xterm-host-remote").evaluate((host) => {
+      const rows = host.querySelector<HTMLElement>(".xterm-rows")!;
+      const screen = host.querySelector<HTMLElement>(".xterm-screen")!;
+      const firstSpan = rows.querySelector("span")!;
+      const style = getComputedStyle(rows);
+      const spacing = Number.parseFloat(getComputedStyle(firstSpan).letterSpacing);
+      return {
+        fontSize: Number.parseFloat(style.fontSize),
+        // The fixture's authoritative PTY has 120 columns.
+        cellWidth: screen.getBoundingClientRect().width / 120,
+        spanSpacing: Number.isFinite(spacing) ? spacing : 0,
+      };
+    });
+    // A proportional CJK face advances W at ~0.9em and xterm pads every other
+    // glyph to that width. True terminal monospace fallbacks stay near 0.6em.
+    expect(metrics.cellWidth / metrics.fontSize).toBeLessThan(0.75);
+    expect(Math.abs(metrics.spanSpacing)).toBeLessThan(1);
+  } finally {
+    useSunTerminalTheme = false;
+    await context.close();
+  }
+});
 
 test("phone wake rebuilds a suspended renderer and fills the selected pane without a reload", async ({ browser }) => {
   const { context, page } = await openTouchPage(browser);

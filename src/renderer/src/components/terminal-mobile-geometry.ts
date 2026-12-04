@@ -32,6 +32,42 @@ export function fontSizeForViewport({
   return Math.min(max, Math.max(min, derived));
 }
 
+export interface MobileFillFontSizeInput {
+  configured: number;
+  viewportHeight: number;
+  rows: number;
+  lineHeight: number;
+  /** The viewer fits the PTY to itself (its geometry claim), so fill only a
+   * grid that is SHORTER than what fits at the configured size — a grid owned
+   * by a focused desktop window. */
+  onlyWhenShort: boolean;
+  /** Rows the viewer measured as fitting at the configured size (the same
+   * measurement its claim sent). Falls back to a line-height estimate. */
+  fittedRows?: number | null;
+}
+
+// Phone font for a PTY grid: the configured size is the floor; grow it so a
+// short grid fills the pane height (AT-158 lower dead strip). A viewer that
+// fitted the PTY to itself keeps the configured size for its own grid:
+// growing it would widen every cell past the pane (right-edge clipping) and
+// change the cell size its next claim measures.
+export function mobileFillFontSize({
+  configured,
+  viewportHeight,
+  rows,
+  lineHeight,
+  onlyWhenShort,
+  fittedRows,
+}: MobileFillFontSizeInput): number {
+  const fill = Math.max(configured, fontSizeForViewport({ viewportHeight, rows, lineHeight }));
+  if (!onlyWhenShort) return fill;
+  const safeLineHeight = lineHeight > 0 ? lineHeight : 1;
+  const rowsAtConfigured = fittedRows && fittedRows > 0
+    ? fittedRows
+    : configured > 0 ? Math.floor(viewportHeight / (configured * safeLineHeight)) : 0;
+  return rows < rowsAtConfigured ? fill : configured;
+}
+
 export interface PinchFontSizeInput {
   currentSize: number;
   startDistance: number;

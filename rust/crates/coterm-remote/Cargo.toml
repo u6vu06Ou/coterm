@@ -1,0 +1,52 @@
+[package]
+name = "coterm-remote"
+description = "Headless remote terminal daemon and per-device pairing for Coterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# Desktop-only SSH tunnels, credential storage, and remote terminal client.
+# The coterm-headless binary deliberately leaves this feature disabled.
+client = [
+    "dep:keyring",
+    "dep:reqwest",
+    "dep:tokio-tungstenite",
+    "dep:uuid",
+]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+coterm-security = { path = "../coterm-security" }
+coterm-contracts = { path = "../coterm-contracts" }
+coterm-providers = { path = "../coterm-providers" }
+coterm-terminal = { path = "../coterm-terminal" }
+futures-util = "0.3"
+hex = "0.4"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { workspace = true, features = ["net", "io-util"] }
+tokio-tungstenite = { version = "0.29", optional = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { version = "1", features = ["v4"], optional = true }
+
+# M1 desktop tokens use the released keyring 3.6.3 Windows-native backend only.
+# No dbus/Secret Service build dependencies are pulled into Linux daemon builds.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"], optional = true }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"
+
+[lints]
+workspace = true

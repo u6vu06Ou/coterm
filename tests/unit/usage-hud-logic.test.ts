@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { remainingQuota, staleAgeDays, usageLevel, usedQuota, USAGE_STALE_AFTER_MS } from "../../src/renderer/src/components/usage-hud-logic";
+import { remainingQuota, staleAgeDays, usageLevel, usageUnavailableMessageKey, usedQuota, USAGE_STALE_AFTER_MS } from "../../src/renderer/src/components/usage-hud-logic";
+
+describe("usage HUD provider unavailability", () => {
+  it.each([
+    ["not-logged-in", "usage.hud.unavailable.notLoggedIn"],
+    ["no-usage-data", "usage.hud.unavailable.noUsageData"],
+    ["network-unavailable", "usage.hud.unavailable.networkUnavailable"],
+    ["unavailable", "usage.hud.unavailable.generic"],
+  ] as const)("maps stable wire reason %s to its localized tooltip", (reason, key) => {
+    expect(usageUnavailableMessageKey(reason)).toBe(key);
+  });
+});
 
 // Display contract (mirrors the Claude Code app): the bar shows USED quota,
 // filling up as it is spent. Colour: <=60 cool, <=85 warn, >85 crit.

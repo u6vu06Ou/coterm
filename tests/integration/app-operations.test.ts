@@ -602,7 +602,7 @@ describe("AppOperations", () => {
       // The push carries the whole list, built-ins included (renderer replaces
       // its table wholesale, it does not merge).
       expect(pushed.map((option) => option.id)).toContain("claude-local-main");
-      expect(pushed).toHaveLength(13); // 12 built-ins ⊕ 1 custom (codex-team #100 added 2026-10-07; recount when the built-in table changes)
+      expect(pushed).toHaveLength(21); // 20 built-ins ⊕ 1 custom (recount when the built-in table changes)
 
       // 3. The shim exists on disk immediately (launch works without restart),
       //    baked with the profile's own URL/token.

@@ -15,7 +15,7 @@ describe("explorer tree paths", () => {
     expect(isInsideRoot("D:\\workspace\\app", "D:\\workspace\\app")).toBe(true);
     expect(isInsideRoot("D:\\workspace", "D:\\workspace\\app")).toBe(false);
     expect(isInsideRoot("D:\\llm-tools", "D:\\workspace\\app")).toBe(false);
-    expect(isInsideRoot("D:\\workspace\\caex", "D:\\workspace\\app")).toBe(false);
+    expect(isInsideRoot("D:\\workspace\\other-app", "D:\\workspace\\app")).toBe(false);
   });
 
   it("drops children that point back at the folder or an ancestor (render cycle)", () => {

@@ -1,4 +1,4 @@
-import { Check, Copy, Crown, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
+import { Check, Copy, Crown, Loader2, RefreshCw, Terminal as TerminalIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { pickerBackendGroups, type PickerBackendRow } from "@shared/agent-options";
 import type { AgentOption, ProviderProbeState } from "@shared/types";
@@ -6,6 +6,11 @@ import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/app-store";
 import { useI18n } from "../i18n";
 import { interactiveAgent, type InteractiveAgentId } from "./interactive-agent";
+import { MachinePicker } from "./MachinePicker";
+import { LOCAL_MACHINE_ID, resolveMachineSelection } from "./machine-picker";
+import { useRemoteStore, openRemoteTerminal, selectRemoteTerminal } from "../remote/store";
+import { launchRemoteInteractiveAgent, supportsRemoteAgent } from "../remote/agent-launch";
+import { measureRemotePaneSize } from "../remote/machine-input";
 
 // Worst-case-first ordering: a family counts as online if any member answers,
 // and a retired member never lifts the row up.
@@ -24,18 +29,25 @@ const HARNESS_LABEL: Record<AgentOption["harness"], string> = {
 };
 
 export function LLMPickerDialog(): React.JSX.Element | null {
-  const { providers, pickerState, setPickerState, settings, agentOptions, openTile } = useAppStore(useShallow((s) => ({
+  const { providers, pickerState, setPickerState, settings, agentOptions, openTile, closeTile } = useAppStore(useShallow((s) => ({
     providers: s.providers,
     pickerState: s.pickerState,
     setPickerState: s.setPickerState,
     settings: s.settings,
     agentOptions: s.agentOptions,
     openTile: s.openTile,
+    closeTile: s.closeTile,
   })));
   const probing = useAppStore((s) => s.providersProbing);
   const refreshProviders = useAppStore((s) => s.refreshProviders);
   const { t } = useI18n();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const machines = useRemoteStore((state) => state.machines);
+  const remoteSupported = useRemoteStore((state) => state.supported);
+  // Scope the choice to this picker opening, so reopening always starts on this PC.
+  const [machineChoice, setMachineChoice] = useState<{ owner: object; id: string } | null>(null);
+  const [openingRemote, setOpeningRemote] = useState(false);
+  const [targetError, setTargetError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -43,12 +55,12 @@ export function LLMPickerDialog(): React.JSX.Element | null {
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setPickerState(null);
+        if (!openingRemote) setPickerState(null);
       }
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [pickerState, setPickerState]);
+  }, [pickerState, setPickerState, openingRemote]);
 
   // Opening the dialog must never turn into a full-list scan: main spends this
   // round's ping budget on the rows the user is looking at, and the header
@@ -63,6 +75,11 @@ export function LLMPickerDialog(): React.JSX.Element | null {
   }, [pickerState]);
 
   if (!pickerState) return null;
+
+  const machineId = machineChoice?.owner === pickerState
+    ? resolveMachineSelection(machineChoice.id, machines)
+    : pickerState.machineId ?? LOCAL_MACHINE_ID;
+  const remoteTarget = machineId !== LOCAL_MACHINE_ID && !pickerState.localOnly;
 
   // Hot model registry (stage 1): the list is data-driven from the store
   // (built-ins ⊕ settings.customProfiles), never a hand-written array — a
@@ -95,6 +112,30 @@ export function LLMPickerDialog(): React.JSX.Element | null {
   };
 
   const handleSelect = (id: InteractiveAgentId): void => {
+    if (openingRemote) return;
+    const option = agentOptions.find((candidate) => candidate.id === id);
+    if (remoteTarget) {
+      if (!option || !supportsRemoteAgent(option) || !(pickerState.projectId || pickerState.machineId)) return;
+      setOpeningRemote(true);
+      setTargetError(null);
+      void launchRemoteInteractiveAgent(
+        machineId,
+        id,
+        settings?.proxyUrl ?? "http://127.0.0.1:8787",
+        agentOptions,
+      ).then(async (tab) => {
+        // The local PTY was created by the existing + flow. Replace it only
+        // after the remote open + attach + command write all succeeded.
+        if (pickerState.paneId) await closeTile(pickerState.paneId);
+        // Closing a local tile changes dock selection, whose workspace effect
+        // normally leaves remote view. This explicit launch choice wins.
+        selectRemoteTerminal(tab.key);
+        setPickerState(null);
+      }).catch((error: unknown) => {
+        setTargetError(error instanceof Error ? error.message : String(error));
+      }).finally(() => setOpeningRemote(false));
+      return;
+    }
     // Terminal-first: dispatch the launch command into the selected terminal
     // (auto-Enter handled by TerminalDock's coterm:interactive-agent listener).
     // pickerState.paneId now carries the selected terminalId (set by TopBar).
@@ -104,11 +145,23 @@ export function LLMPickerDialog(): React.JSX.Element | null {
     setPickerState(null);
   };
 
-  // "Plain terminal" option: when the picker was opened from the sidebar "+"
-  // (which already called openTile), this just closes the picker — the plain
-  // PTY is already created. When opened from TopBar (no projectId), this is
-  // not shown.
+  // "Plain terminal" keeps the original local fast path: the sidebar already
+  // opened this PC's PTY, so this only closes the picker. A remote choice uses
+  // the same open + attach path as the 工作機 section's per-machine + button.
   const handlePlainTerminal = (): void => {
+    if (openingRemote) return;
+    if (remoteTarget && (pickerState.projectId || pickerState.machineId)) {
+      setOpeningRemote(true);
+      setTargetError(null);
+      void openRemoteTerminal(machineId, measureRemotePaneSize()).then(async (tab) => {
+        if (pickerState.paneId) await closeTile(pickerState.paneId);
+        selectRemoteTerminal(tab.key);
+        setPickerState(null);
+      }).catch((error: unknown) => {
+        setTargetError(error instanceof Error ? error.message : String(error));
+      }).finally(() => setOpeningRemote(false));
+      return;
+    }
     if (pickerState.projectId && !pickerState.paneId) {
       void openTile(pickerState.projectId);
     }
@@ -134,7 +187,10 @@ export function LLMPickerDialog(): React.JSX.Element | null {
         key={member.id}
         type="button"
         className={`llm-picker-chip ${state}`}
-        title={`${member.label ?? member.id} · ${status?.detail ?? ""}`}
+        title={remoteTarget && !supportsRemoteAgent(member)
+          ? t("picker.remote.unsupported")
+          : `${member.label ?? member.id} · ${status?.detail ?? ""}`}
+        disabled={openingRemote || (remoteTarget && !supportsRemoteAgent(member))}
         onClick={(event) => {
           event.stopPropagation();
           handleSelect(member.id);
@@ -163,6 +219,7 @@ export function LLMPickerDialog(): React.JSX.Element | null {
       row.members[0]!;
     const copyable = interactiveAgent(primary.id, settings?.proxyUrl ?? "http://127.0.0.1:8787", "default") !== null;
     const copied = copiedId === primary.id;
+    const remoteUnsupported = remoteTarget && !supportsRemoteAgent(primary);
     const detailParts = [
       row.note ?? row.members.map((m) => providerStatus(m.id)?.detail).filter(Boolean).join(" · "),
       // When this was measured, straight off the existing probe stamp instead
@@ -181,13 +238,14 @@ export function LLMPickerDialog(): React.JSX.Element | null {
         data-agent-id={primary.id}
         data-backend={row.key}
         key={row.key}
-        className={`llm-picker-item llm-picker-backend ${preselected ? "preselected" : ""} ${installed ? "" : "unavailable"}`}
+        className={`llm-picker-item llm-picker-backend ${preselected ? "preselected" : ""} ${installed && !openingRemote && !remoteUnsupported ? "" : "unavailable"}`}
         role="button"
         tabIndex={0}
-        title={detail}
+        aria-disabled={openingRemote || remoteUnsupported}
+        title={remoteUnsupported ? t("picker.remote.unsupported") : detail}
         onClick={() => handleSelect(primary.id)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
+          if (!openingRemote && !remoteUnsupported && (event.key === "Enter" || event.key === " ")) {
             event.preventDefault();
             handleSelect(primary.id);
           }
@@ -232,7 +290,7 @@ export function LLMPickerDialog(): React.JSX.Element | null {
   };
 
   return (
-    <div data-action-id="picker.backdrop.dismiss" className="wizard-backdrop" onClick={() => setPickerState(null)}>
+    <div data-action-id="picker.backdrop.dismiss" className="wizard-backdrop" onClick={() => { if (!openingRemote) setPickerState(null); }}>
       <section
         data-action-id="picker.dialog.consume"
         className="llm-picker"
@@ -257,23 +315,38 @@ export function LLMPickerDialog(): React.JSX.Element | null {
             data-action-id="picker.close"
             className="icon-button"
             aria-label={t("picker.close.aria")}
-            onClick={() => setPickerState(null)}
+            disabled={openingRemote}
+            onClick={() => { if (!openingRemote) setPickerState(null); }}
           >
             <X size={18} />
           </button>
         </header>
         <div className="llm-picker-list" ref={listRef}>
+          {pickerState.projectId && !pickerState.localOnly && (
+            <MachinePicker
+              machines={remoteSupported ? machines : []}
+              selectedId={machineId}
+              disabled={openingRemote}
+              onSelect={(id) => {
+                setMachineChoice({ owner: pickerState, id });
+                setTargetError(null);
+              }}
+            />
+          )}
+          {openingRemote && <p className="llm-picker-target-progress" role="status"><Loader2 size={13} className="spin" />{t("picker.target.opening")}</p>}
+          {targetError && <p className="llm-picker-target-error" role="alert">{targetError}</p>}
           {/* Plain terminal option — only when opened from sidebar "+" (has projectId).
               The sidebar already called openTile, so this just dismisses the picker. */}
-          {pickerState.projectId && (
+          {(pickerState.projectId || pickerState.machineId) && (
             <div
               data-action-id="picker.plain.select"
-              className="llm-picker-item llm-picker-plain"
+              className={`llm-picker-item llm-picker-plain${openingRemote ? " unavailable" : ""}`}
               role="button"
               tabIndex={0}
+              aria-disabled={openingRemote}
               onClick={handlePlainTerminal}
               onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
+                if (!openingRemote && (event.key === "Enter" || event.key === " ")) {
                   event.preventDefault();
                   handlePlainTerminal();
                 }
@@ -290,17 +363,17 @@ export function LLMPickerDialog(): React.JSX.Element | null {
           )}
           <div className="llm-picker-columns">
             <div className="llm-picker-column">
-              <span className="llm-picker-column-title">FREE</span>
-              {backendRows.map((row) => renderBackendRow(row))}
-            </div>
-            <div className="llm-picker-column">
               <span className="llm-picker-column-title">PAID</span>
               {paidRows.map((row) => renderBackendRow(row))}
+            </div>
+            <div className="llm-picker-column">
+              <span className="llm-picker-column-title">FREE</span>
+              {backendRows.map((row) => renderBackendRow(row))}
             </div>
           </div>
         </div>
         <footer>
-          <small>{t("picker.footer")}</small>
+          <small>{remoteTarget ? t("picker.remote.footer") : t("picker.footer")}</small>
         </footer>
       </section>
     </div>

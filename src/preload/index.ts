@@ -16,6 +16,7 @@ if (active.length > 0) {
 
 import type { AiTerminalApi, RendererErrorReportInput, UiActionRecordInput } from "@shared/ipc";
 import { IPC } from "@shared/ipc";
+import { createUnsupportedRemoteApi } from "@shared/remote";
 import type { BrowserSessionCreateInput } from "@shared/browser-schema";
 import type { BrowserLocator } from "@shared/browser-types";
 import type {
@@ -100,8 +101,32 @@ import type {
 
 const voiceTestHarness = process.env.COTERM_E2E_VOICE_HARNESS === "1";
 const voiceTestWrites: Array<{ terminalId: string; data: string }> = [];
+const unsupportedRemote = createUnsupportedRemoteApi();
+// Retained Electron UI fixtures have no native remote backend after the Tauri
+// cutover. Give only those tests a quiet read-only remote surface so the local
+// picker can render; production clients keep the unsupported implementation.
+const e2eRemoteStub = process.env.COTERM_E2E_REMOTE_STUB === "1";
+const remote: AiTerminalApi["remote"] = e2eRemoteStub ? {
+  ...unsupportedRemote,
+  listMachines: () => Promise.resolve([]),
+  listTerminals: () => Promise.resolve([]),
+  hostStatus: () => Promise.resolve({
+    enabled: false,
+    running: false,
+    sshAlias: null,
+    reversePort: null,
+    daemonId: null,
+    reverseTunnel: null,
+    lastError: null,
+  }),
+  onMachineStatus: () => () => {},
+  onTerminalOutput: () => () => {},
+  onTerminalState: () => () => {},
+  onTerminalOpened: () => () => {},
+} : unsupportedRemote;
 
 const api: AiTerminalApi = {
+  remote,
   voiceTestHarness,
   recordUiAction: (input: UiActionRecordInput) => ipcRenderer.invoke(IPC.uiActionRecord, input),
   reportRendererError: (input: RendererErrorReportInput) =>

@@ -68,6 +68,7 @@ import type {
   terminalInfoSchema,
   usageSlotSchema,
   usageSnapshotSchema,
+  usageUnavailableReasonSchema,
   terminalRenameInputSchema,
   terminalMarkAgentInputSchema,
   terminalLabelSchema,
@@ -171,7 +172,7 @@ export interface AgentOption {
   label: string;
   /** Terminal tab title for claude-harness launches; falls back to label. */
   title?: string | undefined;
-  /** claude --model value for the generic claude-harness launch path. */
+  /** Model id passed to the selected CLI (Claude and AGY launch paths). */
   model?: string | undefined;
   /** true = free/proxy-routed group; false = paid/official (PAID column). */
   local: boolean;
@@ -193,20 +194,26 @@ export const BUILTIN_AGENT_OPTIONS: readonly AgentOption[] = [
   { id: "claude-local-long2", label: "claude-local-long2", title: "Qwen Local", model: MYQWEN_MODEL, local: true, harness: "claude" },
   { id: "codex-local-long2", label: "codex-local-long2", local: true, harness: "codex" },
   { id: "claude-local-main", label: "claude-local-main", title: "GLM Local Flash", model: MYGLM_MODEL, local: true, harness: "claude" },
-  // claude-local-long / codex-local-long route to the same upstream as the my-qwen pair
-  // (proxy maps claude-3-5-sonnet-latest -> my-qwen-flash), so they are
-  // duplicates in the picker. Hidden, not removed — see AgentOption.hidden.
+  // Legacy aliases stay resolvable for restored tiles without duplicating picker rows.
   { id: "claude-local-long", label: "claude-local-long", title: "Qwen", model: "claude-3-5-sonnet-latest", local: true, harness: "claude", hidden: true },
-  { id: "claude-local-freeform", label: "claude-local-long uncensored", title: "Qwen uncensored", model: "claude-haiku-4-5-20251001", local: true, harness: "claude" },
+  { id: "claude-local-freeform", label: "claude-local-long uncensored", title: "Qwen uncensored", model: "my-qwen-freeform", local: true, harness: "claude" },
   { id: "codex-local-main", label: "codex-local-main", local: true, harness: "codex" },
-  { id: "codex-local-max", label: "codex-local-max", title: "GLM Local Max", local: true, harness: "codex" },
+  { id: "claude-local-kimi", label: "claude-local-kimi", title: "my-kimi", model: "my-kimi", local: true, harness: "claude" },
+  { id: "codex-local-kimi", label: "codex-local-kimi", local: true, harness: "codex" },
+  { id: "claude-local-deepseek", label: "claude-local-deepseek", title: "DeepSeek V4", model: "my-ds", local: true, harness: "claude" },
+  { id: "codex-local-deepseek", label: "codex-local-deepseek", local: true, harness: "codex" },
   { id: "codex-local-long", label: "codex-local-long", local: true, harness: "codex", hidden: true },
-  { id: "gemini", label: "Gemini CLI", local: true, harness: "other" },
   { id: "claude-official", label: "Claude", local: false, harness: "claude" },
   { id: "codex-official", label: "Codex", local: false, harness: "codex" },
   // Codex Team (#100): official paid Codex lead driving free worker models via
   // the codex-team MCP bridge. configProfile lives in the codex tables.
   { id: "codex-team", label: "Codex Team", local: false, harness: "codex" },
+  { id: "agy", label: "AGY", local: false, harness: "other" },
+  { id: "agy-gemini-neon", label: "AGY · Gemini 4 Neon (High)", model: "gemini-4-neon-high", local: false, harness: "other" },
+  { id: "agy-gemini-carbon", label: "AGY · Gemini 4 Carbon (High)", model: "gemini-4-carbon-high", local: false, harness: "other" },
+  { id: "agy-gemini-hydrogen", label: "AGY · Gemini 4 Hydrogen (High)", model: "gemini-4-hydrogen-high", local: false, harness: "other" },
+  { id: "agy-claude-opus", label: "AGY · Claude Opus 5.5 (High)", model: "claude-opus-5-5-high", local: false, harness: "other" },
+  { id: "agy-claude-sonnet", label: "AGY · Claude Sonnet 5.5 (High)", model: "claude-sonnet-5-5-high", local: false, harness: "other" },
 ];
 
 export type AppSettings = z.infer<typeof appSettingsSchema>;
@@ -275,6 +282,7 @@ export type TerminalCommandName = z.infer<typeof terminalCommandNameSchema>;
 export type TerminalIdInput = z.infer<typeof terminalIdInputSchema>;
 export type TerminalInfo = z.infer<typeof terminalInfoSchema>;
 export type UsageSlot = z.infer<typeof usageSlotSchema>;
+export type UsageUnavailableReason = z.infer<typeof usageUnavailableReasonSchema>;
 export type UsageSnapshot = z.infer<typeof usageSnapshotSchema>;
 /** Sidebar machine pulse (sunmoon skin): CPU/RAM load + agent-written files since launch. */
 export interface SystemActivity {
@@ -349,7 +357,7 @@ export type TerminalSetNativeSessionIdInput = z.infer<typeof terminalSetNativeSe
 export type TerminalResizeInput = z.infer<typeof terminalResizeInputSchema>;
 export type TerminalWorkspaceSaveInput = z.infer<typeof terminalWorkspaceSaveInputSchema>;
 export type TerminalWorkspaceState = z.infer<typeof terminalWorkspaceStateSchema>;
-export type TranscriptProvider = "claude" | "codex" | "unsupported" | "unknown";
+export type TranscriptProvider = "claude" | "codex" | "agy" | "unsupported" | "unknown";
 export type TranscriptStatus = "ready" | "pending" | "empty" | "unsupported" | "not_found" | "ambiguous" | "error";
 /**
  * 朗讀 button response (2026-10-30): the spoken script plus, when Edge TTS
@@ -372,29 +380,15 @@ export type ReadAloudResponse = {
   error?: string;
 };
 
-export type TerminalAskUserQuestion = {
-  question: string;
-  header: string;
-  multiSelect: boolean;
-  options: Array<{ label: string; description: string }>;
-};
-export type TerminalAskUserQuestionCard = {
-  toolUseId: string;
-  questions: TerminalAskUserQuestion[];
-  /** null while Claude is still waiting; keyed by the original question text once answered. */
-  answers: Record<string, string> | null;
-};
 export type TerminalTranscriptMessage = {
   /** Optional for backward-compatible handoff fixtures; service responses always set it. */
   id?: string;
   role: "user" | "assistant" | "system";
-  kind?: "message" | "turn_summary" | "notice" | "ask_user_question";
+  kind?: "message" | "turn_summary" | "notice";
   text: string;
   timestamp: string | null;
   provider?: TranscriptProvider;
   model?: string | null;
-  /** Claude AskUserQuestion tool cards retain their structured content for the reader. */
-  askUserQuestion?: TerminalAskUserQuestionCard;
   /**
    * Claude only: true when this assistant record ended its turn
    * (stop_reason "end_turn"). The final-only reader keeps every such reply,

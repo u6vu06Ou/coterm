@@ -6,20 +6,35 @@ import { deriveAgentOptions, pickerBackendGroups } from "../../src/shared/agent-
 
 const PICKER_SCENARIO_TITLE = "LLM picker dialog controls render and audit";
 
-// The expected DOM order is derived from the same function the renderer calls —
-// no hand-maintained list to drift when a profile is added
-// (picker-e2e-agent-order-gate). One row per BACKEND now: the row carries its
-// primary profile id and, when the backend has more than one harness, each
-// harness chip carries its own id right after it.
 const BACKEND_ROWS = pickerBackendGroups(deriveAgentOptions());
 const PAID_AGENTS = deriveAgentOptions().filter((option) => !option.local && !option.hidden);
-// Row layer: one `picker.agent.select` per backend row (primary) + one per PAID
-// option. Harness layers live on chips with their own action id — mixing both
-// layers into one count was rework#1's failing assertion (11 vs rendered 7).
+
+// picker-e2e-agent-order-gate: PAID first, then one row per live FREE backend.
+// Keep this literal independent of the grouping code so a bad sort/filter cannot
+// compute the same wrong expectation on both sides of the assertion.
+const EXPECTED_AGENT_ORDER = [
+  "claude-official",
+  "codex-official",
+  "codex-team",
+  "agy",
+  "agy-gemini-neon",
+  "agy-gemini-carbon",
+  "agy-gemini-hydrogen",
+  "agy-claude-opus",
+  "agy-claude-sonnet",
+  "claude-local-main",
+  "claude-local-long2",
+  "claude-local-freeform",
+  "claude-local-kimi",
+  "claude-local-deepseek",
+] as const;
 const ROW_SELECT_IDS = [
-  ...BACKEND_ROWS.map((row) => row.primaryId),
   ...PAID_AGENTS.map((option) => option.id),
+  ...BACKEND_ROWS.map((row) => row.primaryId),
 ];
+expect(ROW_SELECT_IDS).toEqual([...EXPECTED_AGENT_ORDER]);
+expect(new Set(ROW_SELECT_IDS).size).toBe(ROW_SELECT_IDS.length);
+expect(new Set(BACKEND_ROWS.map((row) => row.key)).size).toBe(BACKEND_ROWS.length);
 // Chip layer: every harness chip of a multi-harness row carries picker.agent.selectHarness.
 const HARNESS_CHIP_IDS = BACKEND_ROWS.flatMap((row) =>
   row.members.length > 1 ? row.members.map((member) => member.id) : [],
@@ -54,6 +69,7 @@ test(PICKER_SCENARIO_TITLE, async () => {
     await expect(dialog.locator('[data-action-id="picker.agent.select"]')).toHaveCount(ROW_SELECT_IDS.length);
     await expect(dialog.locator('[data-action-id="picker.agent.selectHarness"]')).toHaveCount(HARNESS_CHIP_IDS.length);
     await expect(dialog.locator(".llm-picker-column")).toHaveCount(EXPECTED_COLUMN_COUNT);
+    await expect(dialog.locator(".llm-picker-column-title")).toHaveText(["PAID", "FREE"]);
     await page.locator('[data-action-id="picker.close"]').click();
     await expect(dialog).toHaveCount(0);
 
@@ -84,6 +100,8 @@ test(PICKER_SCENARIO_TITLE, async () => {
     await expect(glmRow).toHaveCount(1);
     await expect(glmRow.locator('[data-agent-id="claude-local-main"]')).toHaveCount(1);
     await expect(glmRow.locator('[data-agent-id="codex-local-main"]')).toHaveCount(1);
+    const backendIds = await agentItems.evaluateAll((items) => items.map((item) => item.getAttribute("data-backend")));
+    expect(new Set(backendIds).size).toBe(backendIds.length);
     // Every free row states its liveness in plain words — never a raw i18n key,
     // never a bare HTTP code in the label.
     const statusLabels = dialog.locator('[data-testid="picker-status"]');
@@ -107,9 +125,9 @@ test(PICKER_SCENARIO_TITLE, async () => {
           "claude-e2e-hotprobe": {
             local: true,
             label: "E2E Hot Probe",
-            // A model name the family table has never seen: it must become a
-            // row of its own, not fold into a neighbour and not vanish.
-            model: "e2e-hotprobe-model",
+            // This id is advertised by the live proxy and is not another built-in
+            // row, so the custom profile must appear without a restart.
+            model: "my-qwen-flash",
             env: {},
           },
         },
@@ -122,8 +140,8 @@ test(PICKER_SCENARIO_TITLE, async () => {
       scrollHeight: element.scrollHeight,
     }));
     expect(geometry.clientHeight).toBeGreaterThan(0);
-    expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.clientHeight);
-    const lastAgent = dialog.locator('[data-agent-id="codex-official"]');
+    expect(geometry.scrollHeight).toBeGreaterThanOrEqual(geometry.clientHeight);
+    const lastAgent = dialog.locator('[data-agent-id="claude-local-deepseek"]').first();
     await lastAgent.scrollIntoViewIfNeeded();
     await expect(lastAgent).toBeInViewport();
 
@@ -139,8 +157,8 @@ test(PICKER_SCENARIO_TITLE, async () => {
     // broadcast path updated the store; no restart, no store round-trip).
     const probeItem = dialog.locator('[data-agent-id="claude-e2e-hotprobe"]');
     await expect(probeItem).toHaveCount(1);
-    await expect(probeItem).toContainText("E2E Hot Probe");
-    await expect(dialog.locator('[data-backend="e2e-hotprobe-model"]')).toHaveCount(1);
+    await expect(probeItem).toContainText("Qwen Local Flash Next");
+    await expect(dialog.locator('[data-backend="my-qwen-flash"]')).toHaveCount(1);
     await page.locator('[data-action-id="picker.plain.select"]').click();
     await expect(dialog).toHaveCount(0);
 

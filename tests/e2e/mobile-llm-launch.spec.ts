@@ -156,6 +156,7 @@ test("mobile uses the project + launcher and has no duplicate top-bar agent butt
   await openProjectPicker(page);
   expect(rpcCalls.filter((call) => call.method === "openTile")).toHaveLength(1);
   await expect(page.locator("[data-action-id='picker.plain.select']")).toBeVisible();
+  await expect(page.locator("[data-agent-id='agy']")).toBeVisible();
 });
 
 test("selecting an agent dispatches once to the terminal returned by openTile", async ({ page }) => {
@@ -180,6 +181,30 @@ test("selecting an agent dispatches once to the terminal returned by openTile", 
     __cotermLaunches: Array<{ terminalId: string; provider: string }>;
   }).__cotermLaunches);
   expect(launches).toEqual([{ terminalId, provider: "codex-local-main" }]);
+});
+
+test("one-click AGY dispatches once from the phone picker", async ({ page }) => {
+  await enterMobile(page);
+  await page.evaluate(() => {
+    const launches: unknown[] = [];
+    Object.assign(window, { __cotermLaunches: launches });
+    window.addEventListener("coterm:interactive-agent", (event) => {
+      launches.push((event as CustomEvent).detail);
+    });
+  });
+  await openProjectPicker(page);
+  const terminalId = dockLayout.selectedTerminalId;
+  expect(terminalId).not.toBeNull();
+
+  const agy = page.locator("[data-agent-id='agy']");
+  await expect(agy).toHaveCount(1);
+  await agy.click();
+  await expect(page.locator("[data-action-id='picker.dialog.consume']")).toHaveCount(0);
+
+  const launches = await page.evaluate(() => (window as unknown as {
+    __cotermLaunches: Array<{ terminalId: string; provider: string }>;
+  }).__cotermLaunches);
+  expect(launches).toEqual([{ terminalId, provider: "agy" }]);
 });
 
 test("plain terminal closes the picker without opening a duplicate tile", async ({ page }) => {

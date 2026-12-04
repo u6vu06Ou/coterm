@@ -17,9 +17,9 @@ const checks: Array<[string, () => boolean | string]> = [
   ["git clean", () => execSync("git status --porcelain").toString().trim() === "" || "working tree dirty"],
   ["verify green", () => { execSync("npm run verify", { stdio: "pipe" }); return true; }],
   ["secret scan", () => { execSync("npm run security:scan", { stdio: "pipe" }); return true; }],
-  ["out/ fresh", () => {
-    const out = statSync("out/main/index.js").mtimeMs;
-    return out > Date.now() - 30 * 60_000 || "out/ 超過 30 分鐘未重建，先 npm run build";
+  ["renderer fresh", () => {
+    const out = statSync("out/renderer/index.html").mtimeMs;
+    return out > Date.now() - 30 * 60_000 || "out/renderer 超過 30 分鐘未重建，先 npm run build";
   }],
   ["icon exists", () => existsSync("resources/icon.ico") || "resources/icon.ico missing"],
   // v1.5.11 事故防線：lockfile 被順手重排會把精確 pin（@xterm/xterm 的 IME 修復）

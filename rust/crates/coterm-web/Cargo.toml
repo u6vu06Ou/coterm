@@ -1,0 +1,49 @@
+[package]
+name = "coterm-web"
+description = "HTTP, WebSocket, and agent API services for Coterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+coterm-browser = { path = "../coterm-browser" }
+coterm-contracts = { path = "../coterm-contracts" }
+coterm-core = { path = "../coterm-core" }
+coterm-security = { path = "../coterm-security" }
+coterm-storage = { path = "../coterm-storage" }
+http-body-util = "0.1"
+fancy-regex = "0.14"
+futures-util = "0.3"
+jsonwebtoken = "9.3"
+percent-encoding = "2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order"] }
+subtle = "2"
+thiserror = "2"
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+base64 = "0.22"
+coterm-providers = { path = "../coterm-providers" }
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["v4"] }
+
+[lints]
+workspace = true

@@ -10,19 +10,23 @@ import {
   resolveShell,
 } from "../../src/main/terminal/shell-resolver";
 
-const PF = "C:\\Program Files";
-const SYS32_PS = join("C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+// These mocked Windows paths deliberately omit a drive-letter colon: on a
+// Linux test host, node:path treats that colon as a PATH delimiter. Keep the
+// fixtures host-native while exercising the same resolver branches on both OSes.
+const WIN_ROOT = join("C", "Windows");
+const PF = join("C", "Program Files");
+const SYS32_PS = join(WIN_ROOT, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const PWSH7_MSI = join(PF, "PowerShell", "7", "pwsh.exe");
-const SCOOP_PWSH = join("C:\\Tools", "pwsh.exe");
+const SCOOP_PWSH = join("C", "Tools", "pwsh.exe");
 
 function deps(existing: string[], envOverrides: NodeJS.ProcessEnv = {}) {
   return {
     exists: (path: string) => existing.includes(path),
     env: {
-      SystemRoot: "C:\\Windows",
+      SystemRoot: WIN_ROOT,
       ProgramFiles: PF,
-      PATH: `C:\\Windows\\System32${delimiter}C:\\Tools`,
-      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      PATH: `${join(WIN_ROOT, "System32")}${delimiter}${join("C", "Tools")}`,
+      ComSpec: join(WIN_ROOT, "System32", "cmd.exe"),
       ...envOverrides,
     } as NodeJS.ProcessEnv,
     platform: "win32" as const,
@@ -43,7 +47,7 @@ describe("shell resolver matrix (public #10)", () => {
   });
 
   it("powershell falls back to a PATH-verified powershell.exe", () => {
-    const pathPs = join("C:\\Windows\\System32", "powershell.exe");
+    const pathPs = join(WIN_ROOT, "System32", "powershell.exe");
     const resolution = resolveShell("powershell", deps([pathPs]));
     expect(resolution!.kind).toBe("powershell5");
     expect(resolution!.executable).toBe(pathPs);
@@ -109,7 +113,7 @@ describe("shell resolver matrix (public #10)", () => {
   });
 
   it("cmd/wsl/zsh/bash keep their existing behavior", () => {
-    expect(resolveShell("cmd", deps([]))!.executable).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(resolveShell("cmd", deps([]))!.executable).toBe(join(WIN_ROOT, "System32", "cmd.exe"));
     expect(resolveShell("wsl", deps([]))!.executable).toBe("wsl.exe");
     expect(resolveShell("zsh", deps([], {} ), )!.executable).toBe("zsh");
     expect(resolveShell("bash", deps([]))!.executable).toBe("bash");
@@ -124,7 +128,10 @@ describe("shell resolver matrix (public #10)", () => {
     const secretPath = "D:\\secret-path-with-token";
     const d = deps([], { PATH: secretPath, SystemRoot: undefined });
     expect(resolveShell("powershell", d)).toBeNull();
-    const message = formatShellUnavailable("powershell", attemptedCandidates("powershell", { env: {} }));
+    const message = formatShellUnavailable("powershell", attemptedCandidates("powershell", {
+      platform: "win32",
+      env: { SystemRoot: WIN_ROOT },
+    }));
     expect(message).toContain('"powershell"');
     expect(message).toContain("Windows PowerShell 5.1");
     expect(message).toContain(SYS32_PS);

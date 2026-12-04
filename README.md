@@ -32,11 +32,11 @@ It's deliberately minimal — tools like herdr or orca have far more features. T
 - Git worktree sandboxes per agent, with trusted resume
 - Checkpoints: see what each turn changed, roll back a turn or a single hunk, preview first
 - Usage meters for Claude 5h/7d and Codex 7d limits, and a context battery per pane
-- Command palette (`Ctrl+Shift+P`), in-terminal search, shell integration (pwsh 7)
-- Native PTY panes: agent TUIs, slash commands and OAuth logins work exactly as in a normal terminal
-- Voice dictation and voice commands *(experimental)*
+- Command palette (`Ctrl+Shift+P`), in-terminal search, shell integration (bash/zsh/pwsh)
+- Native Rust PTY panes: agent TUIs, slash commands and OAuth logins work exactly as in a normal terminal
+- Voice dictation and voice commands *(experimental; actual microphone/live provider use needs separate acceptance)*
 
-**Platform:** Windows first (fully tested). macOS / Linux build from source, not yet tested.
+**Platform:** Windows first and Ubuntu 24.04. macOS is not supported by the current Rust/Tauri backend.
 
 ---
 
@@ -52,18 +52,23 @@ It's deliberately minimal — tools like herdr or orca have far more features. T
 
 ## Install
 
-**From source** (the only option right now — prebuilt installers will be published later):
+**Build from source:**
 
 ```bash
 git clone https://github.com/u6vu06Ou/coterm.git coterm
 cd coterm
 npm ci
-npm run dev      # launch the dev app
+npm run dev      # launch the Rust/Tauri dev app, not Electron
 ```
 
-To build a Windows installer locally: `npm run dist` (outputs `release/Coterm-<version>-Setup.exe`).
+Requirements: Node.js 24.x (see `.node-version` and `package.json`), stable Rust and the Tauri platform prerequisites listed in [CONTRIBUTING.md](CONTRIBUTING.md), plus the provider CLIs you intend to use (`claude`, `codex`, etc.).
 
-Requirements: Node.js 24.x (see `.node-version` and `package.json`) and the provider CLIs you intend to use (`claude`, `codex`, etc.). See [docs/PLATFORM-SUPPORT.md](docs/PLATFORM-SUPPORT.md).
+Native packages:
+
+- Windows: `npm run dist` builds the NSIS installer under `target/release/bundle/nsis/`.
+- Ubuntu 24.04: `npm run tauri:build:linux` builds `.deb` and AppImage under `target/release/bundle/`.
+
+See [docs/PLATFORM-SUPPORT.md](docs/PLATFORM-SUPPORT.md) for platform evidence and [docs/RELEASE.md](docs/RELEASE.md) for package verification.
 
 ## Using Coterm
 
@@ -91,9 +96,9 @@ Full field reference, validation behavior, and a complete worked example are in 
 
 | Platform | Tier |
 |----------|------|
-| Windows  | 1    |
-| macOS    | 2    |
-| Linux    | 2    |
+| Windows 10/11 x64 | 1 — native CI/Windows acceptance required |
+| Ubuntu 24.04 x86_64 | 1 — Linux native tests/package smoke |
+| macOS | Unsupported |
 
 Details and known gaps per platform: [docs/PLATFORM-SUPPORT.md](docs/PLATFORM-SUPPORT.md).
 

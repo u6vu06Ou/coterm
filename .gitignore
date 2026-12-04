@@ -2,6 +2,7 @@ node_modules/
 out/
 dist/
 release/
+target/
 coverage/
 test-results/
 playwright-report/
@@ -29,6 +30,9 @@ release-next/
 .tmp/
 .apply_patch.cjs
 diag-*.png
+
+# Tauri generated plugin schemas
+src-tauri/gen/schemas/
 
 # Claude Code local settings (contains machine paths + permission allowlist)
 .claude/

@@ -10,7 +10,7 @@
 // Buffer access lives here; the text rules are pure (terminal-selection-text.ts,
 // unit-tested). Any bookkeeping mismatch falls back to the legacy text.
 
-import type { Terminal } from "@xterm/xterm";
+import type { IBufferRange, Terminal } from "@xterm/xterm";
 import { cleanTerminalCopy } from "@shared/value";
 import { rowHardWrapsInto, type TerminalCellLike } from "./terminal-links";
 import { selectionTextFromRows, type SelectionTextRow } from "./terminal-selection-text";
@@ -67,14 +67,9 @@ export function isColumnMode(legacy: string, normalTexts: readonly string[], col
   return column > normal;
 }
 
-export function cellAccurateSelectionText(terminal: Terminal): string {
-  const text = terminal.getSelection();
-  if (!text) return text;
-  const pos = terminal.getSelectionPosition();
-  // A malformed/empty range can never improve on the legacy string.
-  if (!pos || pos.end.y < pos.start.y) return trimRowPadding(text);
+function cellTextForRange(terminal: Terminal, pos: IBufferRange, legacy: string | null): string {
   const buffer = terminal.buffer.active;
-  // A selection whose end sits at column 0 of a later row highlights nothing
+  // A range whose end sits at column 0 of a later row highlights nothing
   // there; including that row would paste a blank trailing line.
   const endY = pos.end.y > pos.start.y && pos.end.x === 0 ? pos.end.y - 1 : pos.end.y;
   const scratch = buffer.getNullCell();
@@ -94,11 +89,14 @@ export function cellAccurateSelectionText(terminal: Terminal): string {
   const cellsByRow: TerminalCellLike[][] = [];
   for (let y = pos.start.y; y <= endY; y += 1) {
     const cells = readCells(y);
-    if (!cells) return trimRowPadding(text);
+    // Programmatic turn ranges fail closed if their buffer was invalidated;
+    // user selections retain their original conservative text fallback.
+    if (!cells) return legacy === null ? "" : trimRowPadding(legacy);
     cellsByRow.push(cells);
   }
 
-  // Column mode swaps the two x bounds independently of the rows.
+  // Column mode swaps the two x bounds independently of the rows. Programmatic
+  // turn ranges are always ordinary text runs and need no legacy-shape probe.
   const lowerX = Math.min(pos.start.x, pos.end.x);
   const upperX = Math.max(pos.start.x, pos.end.x);
   const last = cellsByRow.length - 1;
@@ -106,8 +104,8 @@ export function cellAccurateSelectionText(terminal: Terminal): string {
     startX: i === 0 ? pos.start.x : 0,
     endX: i === last ? (endY === pos.end.y ? pos.end.x : cellsByRow[i]!.length) : cellsByRow[i]!.length,
   });
-  const columnMode = isColumnMode(
-    text,
+  const columnMode = legacy !== null && isColumnMode(
+    legacy,
     cellsByRow.map((cells, i) => {
       const span = normalSpan(i);
       return rowCellsText(cells, span.startX, span.endX);
@@ -128,11 +126,28 @@ export function cellAccurateSelectionText(terminal: Terminal): string {
         !columnMode && i < last && !nextIsWrapped ? rowHardWrapsInto(cells, cellsByRow[i + 1], terminal.cols) : false,
     };
   });
-  // Consistency gate: the legacy chunk count must equal chunks implied by the
-  // soft-wrap bookkeeping (one per row, minus one per soft-joined boundary).
-  // A mismatch means an exotic range neither hypothesis explains; the rebuilt
-  // text could then drop or invent characters, so fall back to the legacy text.
-  const expectedChunks = rows.reduce((n, _, i) => (i > 0 && rows[i - 1]!.softWrapsNext ? n : n + 1), 0);
-  if (!columnMode && text.split(/\r?\n/).length !== expectedChunks) return trimRowPadding(text);
+  if (legacy !== null) {
+    // Consistency gate: the legacy chunk count must equal chunks implied by the
+    // soft-wrap bookkeeping (one per row, minus one per soft-joined boundary).
+    // A mismatch means an exotic range neither hypothesis explains; the rebuilt
+    // text could then drop or invent characters, so fall back to the legacy text.
+    const expectedChunks = rows.reduce((n, _, i) => (i > 0 && rows[i - 1]!.softWrapsNext ? n : n + 1), 0);
+    if (!columnMode && legacy.split(/\r?\n/).length !== expectedChunks) return trimRowPadding(legacy);
+  }
   return selectionTextFromRows(rows);
+}
+
+export function cellAccurateSelectionText(terminal: Terminal): string {
+  const text = terminal.getSelection();
+  if (!text) return text;
+  const pos = terminal.getSelectionPosition();
+  // A malformed/empty range can never improve on the legacy string.
+  if (!pos || pos.end.y < pos.start.y) return trimRowPadding(text);
+  return cellTextForRange(terminal, pos, text);
+}
+
+/** Cell-accurate text for a known normal-mode buffer range (end exclusive). */
+export function cellAccurateRangeText(terminal: Terminal, pos: IBufferRange): string {
+  if (pos.end.y < pos.start.y || (pos.end.y === pos.start.y && pos.end.x < pos.start.x)) return "";
+  return cellTextForRange(terminal, pos, null);
 }

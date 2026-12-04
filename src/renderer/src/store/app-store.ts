@@ -316,8 +316,8 @@ interface AppState {
   setCheckpointOpen: (open: boolean) => void;
   clearError: () => void;
   setError: (error: string) => void;
-  pickerState: { paneId: string; preselect?: ProviderProfileId; projectId?: string } | null;
-  setPickerState: (state: { paneId: string; preselect?: ProviderProfileId; projectId?: string } | null) => void;
+  pickerState: { paneId: string; preselect?: ProviderProfileId; projectId?: string; localOnly?: boolean; machineId?: string } | null;
+  setPickerState: (state: { paneId: string; preselect?: ProviderProfileId; projectId?: string; localOnly?: boolean; machineId?: string } | null) => void;
   // --- Terminal recovery registry (design §5/§6) --------------------------
   // Each XtermPane registers its coalesced recovery scheduler on mount; TopBar
   // (desktop + mobile) and layout-change triggers call requestTerminalRecovery

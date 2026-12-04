@@ -1,0 +1,30 @@
+coterm-ssf
+Copyright (C) LogiSheets contributors
+
+This product is a derivative work of ssf (SpreadSheet Format) by SheetJS.
+
+  ssf.js
+  Copyright (C) 2013-present SheetJS LLC
+  https://sheetjs.com
+  Licensed under the Apache License, Version 2.0.
+
+Portions of this software (the number-format grammar, the value-to-string
+rendering algorithms, the built-in format table, and the associated edge-case
+handling) are ported from ssf v0.11.2 and remain under the Apache License,
+Version 2.0.
+
+Changes made in this port relative to the upstream JavaScript source:
+
+  - Translated from JavaScript to Rust.
+  - Calendar dates are derived from the date serial via pure civil-date
+    arithmetic rather than the host `Date` object, making results deterministic
+    and independent of the host timezone/DST.
+  - The public formatting entry points return `Result` values instead of
+    throwing on unsupported/invalid input.
+  - Coterm restores SheetJS's exact binary-double rendering in `writenum`.
+    The upstream `ssf-rs` crate intentionally substituted Excel's
+    15-significant-digit rounding; Coterm needs byte-compatible previews of
+    workbooks previously read by SheetJS 0.18.5 / SSF 0.11.2, so the numeric
+    renderers use the original `rnd`, `dec`, `carry` and exact JavaScript
+    primitive precision instead. This includes SheetJS's distinct rounding
+    path for thousands-separated decimal formats.

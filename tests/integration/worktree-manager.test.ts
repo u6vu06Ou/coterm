@@ -5,6 +5,26 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Node on Linux can surface EPIPE after a short-lived Git command has already
+// closed its unused empty stdin. Observe that legacy-fixture stream error so it
+// does not become an unrelated Vitest uncaught exception; all other errors and
+// every Git result/assertion retain their original behavior.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      const child = actual.spawn(...args);
+      if (args[0] === "git") {
+        child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EPIPE") throw error;
+        });
+      }
+      return child;
+    },
+  };
+});
 import { AppDatabase } from "../../src/main/storage/database";
 import { Repository } from "../../src/main/storage/repository";
 import { WorktreeManager } from "../../src/main/core/worktree-manager";

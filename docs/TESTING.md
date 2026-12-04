@@ -1,82 +1,79 @@
-# Coterm UI total-test
+# Coterm Testing
 
-Coterm 的 UI total-test 是給人與 agent 共用的可延伸測試底座。它把「所有可互動面都被發現」
-和「該操作已被真實驗證」分開，避免清單完整卻誤報為全數通過。
+Coterm 的驗證分成 Rust 行為測試、TypeScript parity oracle、真實 Tauri desktop acceptance、
+Linux packaged smoke 與需額外設備／服務的 live gates。不同層級的證據不可互相冒充。
 
-## 一鍵執行
+## 常用入口
 
-```powershell
-npm run test:ui:total
+```sh
+npm run test:unit
+npm run test:integration
+npm run test:contract
+npm run test:coverage
+cargo test --workspace --all-features --locked
+bash scripts/check-rust-cutover.sh
+xvfb-run -a npm run test:tauri:e2e
+npm run test:packaged
 ```
 
-這個命令依序執行 production build（含 typecheck、action-ID gate、Vitest）、AST 互動面盤點、
-以及隔離 userData 的 Electron Playwright 情境，最後產生：
+- Unit/integration/contract 仍可由原 TypeScript fixture 建立行為 oracle；測試帳本必須位於 temporary
+  path，不可與開發中的正式 Coterm 共用 userData。
+- `test:coverage` 鎖定 committed global floor，不得為了讓 CI 變綠降低 coverage。
+- Rust opt-in ignored tests要列出原因並另行執行；一般 workspace pass 不代表 live model、LiveKit、
+  Edge TTS、Windows原生或 microphone 已驗收。
+- `check-rust-cutover.sh` 保證正式 scripts、CI、Tauri resources 沒有回到 Electron，也沒有 standalone
+  browser database owner。
 
-- `.review/audits/ui-action-inventory.json`：機器可讀的完整互動面與來源位置。
-- `.review/audits/ui-action-inventory.md`：給人閱讀的靜態清單。
-- `.review/audits/ui-total-report.json`：agent 應優先讀取的逐 action 結果。
-- `.review/audits/ui-total-report.md`：給人閱讀的總表。
+## 真實桌面 acceptance
 
-快速迭代可用 `npm run test:ui:total -- --skip-build`。Release 使用
-`npm run test:ui:total:strict`：它保留報告內真實的 BLOCKED／NOT_COVERED 狀態，並以
-`tests/fixtures/ui-total-release-baseline.json` 做不可增加的 debt ratchet；任何新 unresolved
-action、FAIL 或基礎設施失敗都會回傳非零。`npm run test:ui:total:complete` 則要求 100%
-可執行覆蓋，適合持續清償基線。`--live` 只解除分類阻擋；若沒有對應的安全情境，仍會是
-NOT_COVERED。
+`scripts/test-tauri-e2e.sh` 建置正式 renderer 與 release native executable，在隔離的
+`COTERM_USER_DATA_DIR` 啟動，透過固定公開 `AiTerminalApi` 驗證：
 
-## 狀態契約
+1. projects/conversations/settings 的 SQLite round trip。
+2. Search index與workspace reconnect。
+3. 兩個真實 bash PTY、實際 input/output events、split dock與重連。
+4. PNG screenshot與structured JSON checks；不是只確認 process沒有立即結束。
+
+這個 driver的opt-in hooks不新增公開 AiTerminalApi、generic invoke、renderer emit或 arbitrary
+process能力。Linux VM以`xvfb-run -a`執行；Windows需在原生 runner提供對應桌面驗收，不能把
+Linux screenshot當成 Windows WebView2/ConPTY證據。
+
+## Packaged 與選用功能
+
+- `npm run test:packaged` = Linux Tauri build + `scripts/smoke-linux-package.sh`。後者從實際 `.deb`
+  payload啟動，不走build tree executable，並驗證 renderer、SQLite、PTY、HTTP、WebSocket、有序關閉
+  與 ledger drain。
+- `bash scripts/verify-linux-bundles.sh` 解開.deb/AppImage，逐項比對 reviewed resources、native ELF、
+  sidecar與禁止帶入的舊Electron payload。
+- `xvfb-run -a bash scripts/smoke-optional-features.sh` 注入 browser/live-voice missing/crash/timeout，
+  驗證typed failure或chunked fallback後仍能使用真實bash terminal；它不開房間或使用音訊設備。
+- 真實Chromium、正式sidecar bundle、LiveKit FFI等opt-in suites必須用其指定environment明確執行。
+
+## UI action inventory 與測試契約
+
+所有可點、可輸入、可拖曳或鍵盤操作的 renderer 元件都應有語意化且唯一的 `data-action-id`。
+`npm run check:ui-actions` 與 `npm run build` 會阻止漏標或重複；`scripts/lib/ui-action-catalog.ts`
+保留 SAFE／STATEFUL／DESTRUCTIVE／EXTERNAL 分級。穩定ID只是定位契約，不是通過證據。
+
+新增UI行為時，應在正式Tauri acceptance或focused unit/component test加入可判定oracle，例如
+UI state、SQLite state或privacy-safe `ui.action` log，不能只驗證「click沒丟exception」。
+`ui.action`只允許action ID、surface、control type、interaction與identified，不寫label、input
+value、clipboard、PTY output或對話內文。 destructive/external actions使用disposable fixtures，
+live驗證必須由操作者明確opt in。
+
+舊`tests/e2e/` Electron Playwright specs、`scripts/run-ui-total.ts`與
+`tests/fixtures/ui-total-release-baseline.json` 僅留作歷史對照資料；Electron launchers不再是active
+npm/CI/release gates，也不得為了沿用舊基線恢復舊backend。舊report中的BLOCKED／NOT_COVERED不得
+改寫成PASS，歷史PASS也不能取代現行原生acceptance。
+
+## 狀態與證據規則
 
 | 狀態 | 唯一合法意義 |
 |---|---|
-| `PASS` | Playwright 真正執行操作，且明確的 state/log oracle 通過。 |
-| `FAIL` | 操作已執行，但產品狀態或稽核 oracle 不符。 |
-| `BLOCKED` | 需要 live provider、OS/device 或破壞性授權，預設安全模式不執行。 |
-| `NOT_COVERED` | 已有穩定 action ID，但尚無可執行情境或 oracle。 |
+| `PASS` | 指定命令實際執行且 exit 0；相對應產品平台與正式入口確實被覆蓋。 |
+| `FAIL` | 測試或產品oracle失敗；保留失敗輸出，修正後重跑，不只引用最後一次成功。 |
+| `BLOCKED` | 需要缺乏的live provider、OS/device或授權；明示需要的環境，不用mock冒充。 |
+| `NOT_COVERED` / ignored | 尚未執行或尚無可信情境；不得算入pass數或宣稱功能可用。 |
 
-`data-action-id` 只是定位契約，不是通過證據。任何 agent 都不得把 NOT_COVERED 改寫成 PASS，
-也不得以 generic click API 在正式使用者資料上盲點所有按鈕。
-
-## 新增或修改 UI 時
-
-1. 所有可點、可輸入、可拖曳或鍵盤操作的 renderer 元件都要有語意化且唯一的
-   `data-action-id`。`npm run build` 會透過 `check:ui-actions` 阻止漏標或重複。
-2. `scripts/lib/ui-action-catalog.ts` 負責 SAFE／STATEFUL／DESTRUCTIVE／EXTERNAL 分級與適用表面。
-3. 在 `tests/e2e/` 建立使用暫存 `COTERM_USER_DATA_DIR` 的 Playwright 情境；不得讀寫正式
-   `%APPDATA%\Coterm`。
-4. 每個情境必須有可判定的 oracle，例如 UI state、SQLite state 或 privacy-safe `ui.action`
-   log；不能只驗證「click 沒丟 exception」。
-5. 在 `scripts/lib/ui-action-scenarios.ts` 將情境與 action IDs 綁定，重跑 total-test，確認結果從
-   NOT_COVERED/BLOCKED 變成 PASS 或可信的 FAIL。
-
-## 安全與隱私
-
-- `coterm.log` 的 `ui.action` 只允許 action ID、surface、control type、interaction 與 identified；
-  不得寫 label、input value、clipboard、PTY output 或對話內文。
-- free-text 採原生 `change`（commit/blur）稽核，不按每個 keystroke 寫 log。
-- web/mobile 的 UI audit 有獨立 rate-limit bucket，不會耗盡正常 product mutation quota。
-- destructive/external 情境必須使用 disposable fixture 或 mock；live 驗證必須由操作者明確 opt in。
-
-## 2026-07-14 起始基線
-
-- 97 個互動面全部有唯一穩定 ID。
-- 3 PASS：`topbar.settings.open`、`settings.proxy.change`、`settings.close`。
-- 0 FAIL、16 BLOCKED、78 NOT_COVERED。
-
-基線數字只是起點，最新事實永遠以剛產生的 `ui-total-report.json` 為準。
-Release baseline 只豁免已逐 ID 列出的既有 unresolved actions，不會把它們改寫成 PASS；
-新增互動面若沒有可信情境，strict gate 仍會失敗。
-
-## TDD / BDD release gates
-
-- Local development and all GitHub Actions jobs use Node.js 24.x from
-  `.node-version`, with `package.json.engines.node` carrying the same contract.
-- Unit, integration, and contract suites are independently runnable with
-  `npm run test:unit`, `npm run test:integration`, and `npm run test:contract`.
-- `npm run test:coverage` enforces the committed global coverage floor. Raising
-  coverage raises the floor; a release must not lower it merely to turn CI green.
-- Electron user journeys live under `tests/e2e/bdd/` and use stable scenario IDs
-  in test titles. Local Playwright retries are zero; CI retries once and rejects
-  flaky tests.
-- Voice release evidence has three layers: mocked HTTP contract, unpacked or
-  packaged Electron flow, and an explicitly opted-in live OpenAI-compatible STT
-  endpoint. Mock success must never be reported as live microphone success.
+開發與CI使用Node.js 24.x（`.node-version`、`package.json.engines.node`）。 CI matrix另有Linux與
+Windows原生Rust/Tauri build；release責任與人工證據見`docs/RELEASE.md`。

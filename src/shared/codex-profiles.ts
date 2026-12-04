@@ -130,6 +130,20 @@ export const BUILTIN_CODEX_PROFILES: Readonly<Record<string, CodexProfileSpec>> 
     envKey: "MYGLMMAX_API_KEY",
     home: "private",
   },
+  "codex-local-kimi": {
+    provider: "kimi",
+    model: "my-kimi",
+    providerName: "my-kimi",
+    envKey: "KIMI_API_KEY",
+    home: "private",
+  },
+  "codex-local-deepseek": {
+    provider: "deepseek",
+    model: "my-ds",
+    providerName: "DeepSeek V4",
+    envKey: "DEEPSEEK_API_KEY",
+    home: "private",
+  },
   // Codex Team (#100): official paid Codex lead driving free worker models via
   // the codex-team MCP bridge. The lead's ~/.codex/codex-team.config.toml is
   // rendered from the bundled template (codex-team-setup.ts) — no envKey, no

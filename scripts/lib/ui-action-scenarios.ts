@@ -219,6 +219,7 @@ export const UI_ACTION_SCENARIOS: UiActionScenario[] = [
         "settings.provider.change",
         "settings.claude-keepalive.change",
         "settings.terminal-font-size.change",
+        "settings.terminal-wheel-scroll-multiplier.change",
         "settings.code-theme.change",
         "settings.terminal-theme.change",
         "settings.permission.change",

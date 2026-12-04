@@ -20,6 +20,8 @@ import type { Terminal } from "@xterm/xterm";
 import {
   proposeTileGrid,
   readTerminalCellMetrics,
+  scrollTerminalLinesSafely,
+  scrollTerminalToBottomSafely,
   XTERM_FALLBACK_SCROLLBAR_WIDTH,
 } from "../../src/renderer/src/components/terminal-fit";
 
@@ -152,6 +154,28 @@ describe("public #16 — host padding must not count as terminal rows/cols", () 
   });
 });
 
+describe("proposeTerminalGridForHost at a target font size", () => {
+  it("scales the measured cell so a claim ignores a temporarily grown font", async () => {
+    const { proposeTerminalGridForHost } = await import("../../src/renderer/src/components/terminal-fit");
+    const terminal = {
+      options: { fontSize: 26, scrollback: 0 },
+      _core: { _renderService: { dimensions: { css: { cell: { width: 16, height: 30 } } } } },
+    };
+    const host = { clientWidth: 400, clientHeight: 600 } as HTMLElement;
+    const style = { getPropertyValue: () => "0" };
+    const previous = globalThis.window;
+    (globalThis as { window?: unknown }).window = { getComputedStyle: () => style };
+    try {
+      const live = proposeTerminalGridForHost(terminal as never, host);
+      const configured = proposeTerminalGridForHost(terminal as never, host, 13);
+      expect(live).toEqual({ cols: 25, rows: 20 });
+      expect(configured).toEqual({ cols: 50, rows: 40 });
+    } finally {
+      (globalThis as { window?: unknown }).window = previous;
+    }
+  });
+});
+
 describe("public #16 — TerminalDock wiring", () => {
   const dockSource = readFileSync("src/renderer/src/components/TerminalDock.tsx", "utf8");
 
@@ -161,8 +185,12 @@ describe("public #16 — TerminalDock wiring", () => {
     expect(dockSource).not.toMatch(/[^a-zA-Z]fit\.fit\(\)/);
   });
 
-  it("the browser-only proposeDimensions call (remote rows fallback) is retained", () => {
-    expect(dockSource).toContain("fit?.proposeDimensions()?.rows");
+  it("browser viewers mirror the PTY grid 1:1 and fit it through a geometry claim, not a local rows fit", () => {
+    // 2026-11-30: fitting only the phone xterm's rows let it disagree with the
+    // PTY, and a bottom-pinned TUI left stacked prompt/status copies.
+    expect(dockSource).not.toContain("proposeDimensions()");
+    expect(dockSource).toContain("if (terminal) terminal.resize(ptyGrid.cols, ptyGrid.rows);");
+    expect(dockSource).toContain("requestTerminalGeometry({ terminalId: info.id, cols: grid.cols, rows: grid.rows })");
   });
 
   it("private cell-metric reads go through readTerminalCellMetrics (throwing-getter guard)", () => {
@@ -200,5 +228,31 @@ describe("readTerminalCellMetrics — xterm's throwing dimensions getter", () =>
   it("returns undefined when the private core or render service is absent", () => {
     expect(readTerminalCellMetrics({} as unknown as Terminal)).toBeUndefined();
     expect(readTerminalCellMetrics({ _core: {} } as unknown as Terminal)).toBeUndefined();
+  });
+
+  it("deferred scroll callbacks no-op while renderer dimensions are unavailable", () => {
+    const tearingDownTerminal = {
+      _core: {
+        _renderService: {
+          get dimensions(): never {
+            throw new TypeError("Cannot read properties of undefined (reading 'dimensions')");
+          },
+        },
+      },
+      scrollLines: () => { throw new Error("must not call unavailable renderer"); },
+      scrollToBottom: () => { throw new Error("must not call unavailable renderer"); },
+    } as unknown as Terminal;
+    expect(scrollTerminalLinesSafely(tearingDownTerminal, 3)).toBe(false);
+    expect(scrollTerminalToBottomSafely(tearingDownTerminal)).toBe(false);
+  });
+
+  it("contains a dimensions race between the metric probe and xterm's own getter", () => {
+    const racingTerminal = {
+      _core: { _renderService: { dimensions: { css: { cell: { width: 9, height: 17 } } } } },
+      scrollLines: () => { throw new TypeError("renderer detached after probe"); },
+      scrollToBottom: () => { throw new TypeError("renderer detached after probe"); },
+    } as unknown as Terminal;
+    expect(scrollTerminalLinesSafely(racingTerminal, -2)).toBe(false);
+    expect(scrollTerminalToBottomSafely(racingTerminal)).toBe(false);
   });
 });

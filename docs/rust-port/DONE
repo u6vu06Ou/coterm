@@ -1,0 +1,56 @@
+# Coterm Rust Port — DONE
+
+日期：2026-11-22
+範圍：`PLAN.md` 的 P0–P8 與 U1–U5 全部完成。正式 desktop backend 已由 Rust/Tauri 接管，
+React renderer 保留；舊 Electron main/preload 只作明列的 parity fixtures 或 Rust 監督的
+plain-Node sidecar inputs，不是第二個 application runtime 或 SQLite writer。
+
+## 驗證摘要
+
+- 最終 gate：`bash scripts/verify-rust-port-done.sh && cargo test --workspace --all-features && xvfb-run -a bash scripts/smoke-tauri.sh docs/rust-port/shots/done.png`
+  最終 exit 0；Rust **1,066 passed／0 failed／8 opt-in ignored**，並輸出
+  `PASS: P0-P8 and U1-U5 are checked`、`PASS: native Ctrl+Equal, Ctrl+Digit0 and Ctrl+Shift+R delivered`
+  及 `PASS: Coterm renderer loaded`。截圖 `shots/done.png` 為非空 1280×1024 PNG；完整記錄見 `PROGRESS.md`。
+- P8.7 完整 JS 驗收已通過：2,096 unit、283 integration、35 contract；coverage 2,414 tests，
+  均保留原有 skips。後續 U4 全量 JS gate 為 2,119 unit、283 integration、35 contract；
+  coverage 2,437 tests。秘密掃描、typecheck、lint、Clippy、rustfmt、cutover 與 inventory
+  驗收均有執行記錄。
+- Linux desktop xvfb 驗收覆蓋 projects/conversations/settings/dock/search、真實 PTY、
+  reconnect、OSC turn rail、reading/PTY copy；U5 真實 sidebar click 的 10 次可互動中位數為
+  432ms，低於 500ms。這些是 Linux 自動化結果，不是 Windows 或模型回覆 SLA。
+- Rust 測試中的 opt-in ignored 沒有被當成通過；每一輪的數量、名單、失敗與重跑 chronology
+  以 `PROGRESS.md` 為準。刻意行為差異另見 `BEHAVIOR-DIFFERENCES.md`，Windows 工具鏈限制見
+  `BLOCKED.md`。
+
+## 產物
+
+- Ubuntu 24.04 已由 `npm run tauri:build:linux` 建出同版號 `.deb` 與 AppImage；
+  `verify-linux-bundles.sh` 檢查 reviewed resources、FFI/ldd、sidecar offline import，
+  `smoke-linux-package.sh` 實跑 packaged renderer、SQLite、PTY、HTTP 與 WebSocket。
+- 既有 Linux 驗證產物位於 `target/release/bundle/deb/`、`target/release/bundle/appimage/`，
+  desktop/package 截圖位於 `docs/rust-port/shots/`。這次 DONE 不等同公開 release；發布仍須依
+  `docs/RELEASE.md` 在目標平台完成 release gates、版本/tag 與人工 smoke。
+
+## Sidecar 決策
+
+- Claude CLI 與 Codex app-server 由 Rust 直接解析、啟動與監督；一般 terminal、SQLite、HTTP/WS
+  不依賴 Node sidecar。
+- 僅確實需要原 SDK/引擎的功能保留限縮 Node sidecar：官方 Claude Agent SDK、Playwright
+  browser automation、LiveKit/audio。Rust 保留 approvals、secrets、artifacts、session/token、
+  process ownership 與帳本權責；sidecar transport 有 NDJSON version、bounds 與 typed callbacks。
+- Browser/live voice 採 feature-gated opt-in。缺件、crash 或 timeout 必須回 typed unavailable /
+  degraded，live voice 可降為 chunked；不得靜默成功或拖垮核心 desktop 與 PTY。Node 24 是選用
+  sidecar 的系統必要條件，不隨核心套件提供第二個 Electron runtime。
+
+## 已知限制
+
+- Windows ConPTY、pwsh、WebView2、IME、通知、NSIS、Stable/Beta side-by-side 與原生啟動速度
+  尚未在 Windows runner/實機驗收；此 VM 的 MinGW C compiler／windres 缺口仍記在 `BLOCKED.md`。
+  Windows workflow/config 存在不代表已在本地執行或通過，不能因此宣稱 Windows release ready。
+- 未開真實 LiveKit room、呼叫外部模型/STT/TTS，亦未使用麥克風或喇叭；offline protocol、loopback
+  與降級測試不能替代真人雙向通話、外部 provider 或音訊硬體驗收。實體多螢幕 placement 與本機
+  沒有安裝的 Zsh runtime 同樣不宣稱實測。
+- 需額外環境的 opt-in tests（isolated Chromium、production bundles、SSF/Node differential 等）
+  只在有明確執行記錄時算通過；一般 `cargo test` 的 ignored 不轉寫為 pass。
+- 正式支援範圍是 Ubuntu 24.04/Linux 與 Windows；macOS 不在支援範圍。250K Unicode-scalar PTY
+  recovery ring、Linux login shell、Tauri NSIS 原生命名等刻意差異維持文件化，不在 DONE 中抹除。

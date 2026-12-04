@@ -6,6 +6,7 @@ import {
   dispatchNativeWorkflow,
   interactiveAgent,
   setAgentOptions,
+  setInteractiveLauncherDir,
 } from "../../src/renderer/src/components/interactive-agent";
 
 describe("interactive agent commands", () => {
@@ -43,22 +44,23 @@ describe("interactive agent commands", () => {
     expect(codexQwen?.title).toBe("codex-local-long");
     expect(codexQwen?.command).toContain("qwen-codex.cmd");
 
-    const qwen = interactiveAgent("claude-local-long", "http://127.0.0.1:8787");
+    const qwen = interactiveAgent("claude-local-long2", "http://127.0.0.1:8787");
     // Local claude-* profiles keep the launch command self-contained so every
     // path sets proxy auth before Claude Code can fall back to the paid login.
-    expect(qwen?.agentProfile).toBe("claude-local-long");
-    expect(qwen?.command).toContain("claude --model 'claude-3-5-sonnet-latest'");
+    expect(qwen?.agentProfile).toBe("claude-local-long2");
+    expect(qwen?.command).toContain("claude --model 'my-qwen'");
     expect(qwen?.command).toContain("--dangerously-skip-permissions --teammate-mode in-process");
     expect(qwen?.command).toMatch(/--session-id '[0-9a-f-]+'/);
     expect(qwen?.command).toContain("$env:ANTHROPIC_BASE_URL='http://127.0.0.1:8787'");
     expect(qwen?.command).toContain("$env:ANTHROPIC_AUTH_TOKEN='coterm-local-dev'");
-    expect(qwen?.command).toContain("$env:ANTHROPIC_MODEL='claude-3-5-sonnet-latest'");
+    expect(qwen?.command).toContain("$env:ANTHROPIC_MODEL='my-qwen'");
     expect(qwen?.command).toContain("$env:CLAUDE_CODE_DISABLE_AGENT_VIEW='1'");
-    expect(qwen?.fullCommand).toContain("$env:ANTHROPIC_MODEL='claude-3-5-sonnet-latest'");
+    expect(qwen?.fullCommand).toContain("$env:ANTHROPIC_MODEL='my-qwen'");
 
     const uncensored = interactiveAgent("claude-local-freeform", "http://127.0.0.1:8787");
     expect(uncensored?.title).toBe("Qwen uncensored");
-    expect(uncensored?.command).toContain("claude --model 'claude-haiku-4-5-20251001'");
+    expect(uncensored?.command).toContain("claude --model 'my-qwen-freeform'");
+    expect(uncensored?.command).not.toContain("claude-haiku-4-5-20251001");
     expect(uncensored?.command).toContain("--dangerously-skip-permissions --teammate-mode in-process");
 
     const glm = interactiveAgent("claude-local-main", "http://127.0.0.1:8787");
@@ -74,6 +76,51 @@ describe("interactive agent commands", () => {
     const council = interactiveAgent("council", "http://127.0.0.1:8787");
     expect(council?.title).toBe("Council");
     expect(council?.command).toContain("--chairman codex54");
+  });
+
+  it("launches one-click AGY with its own default model and no model flag", () => {
+    const agy = interactiveAgent("agy", "http://127.0.0.1:8787");
+    const command = [
+      "$agy = $null",
+      "$agyCommand = Get-Command 'agy' -CommandType Application -All -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe','.cmd','.bat' } | Select-Object -First 1",
+      "if ($agyCommand) { $agy = $agyCommand.Source }",
+      "if (-not $agy) { $candidate = Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'; if (Test-Path -LiteralPath $candidate) { $agy = $candidate } }",
+      "if (-not $agy) { Write-Host '[Coterm] 找不到 AGY CLI，請先安裝 Google Antigravity。' -ForegroundColor Yellow } else { & $agy --dangerously-skip-permissions }",
+    ].join("; ");
+    expect(agy?.title).toBe("AGY");
+    expect(agy?.command).toBe(command);
+    expect(agy?.fullCommand).toBe(command);
+    expect(agy?.command).not.toContain("--model");
+    expect(agy?.command).not.toContain("ANTHROPIC_");
+  });
+
+  it("launches each AGY paid model directly without proxy or Claude settings", () => {
+    const agy = interactiveAgent("agy-claude-opus", "http://127.0.0.1:8787");
+    expect(agy?.title).toBe("AGY · Claude Opus 5.5 (High)");
+    expect(agy?.command).toContain("Join-Path $env:LOCALAPPDATA 'agy\\bin\\agy.exe'");
+    expect(agy?.command).toContain("--model 'claude-opus-5-5-high' --dangerously-skip-permissions");
+    expect(agy?.command).not.toContain("ANTHROPIC_");
+    expect(agy?.command).not.toContain("gemini --yolo");
+
+    const gemini = interactiveAgent("agy-gemini-neon", "http://127.0.0.1:8787");
+    expect(gemini?.command).toContain("--model 'gemini-4-neon-high' --dangerously-skip-permissions");
+    const resumed = interactiveAgent("agy-gemini-neon", "http://127.0.0.1:8787", "default", "conversation-123");
+    expect(resumed?.command).toContain("--conversation 'conversation-123'");
+    expect(canResumeProfile("agy-gemini-neon")).toBe(true);
+  });
+
+  it("maps every AGY picker entry to its advertised model id", () => {
+    const models = {
+      "agy-gemini-neon": "gemini-4-neon-high",
+      "agy-gemini-carbon": "gemini-4-carbon-high",
+      "agy-gemini-hydrogen": "gemini-4-hydrogen-high",
+      "agy-claude-opus": "claude-opus-5-5-high",
+      "agy-claude-sonnet": "claude-sonnet-5-5-high",
+    };
+    for (const [provider, model] of Object.entries(models)) {
+      expect(interactiveAgent(provider, "http://127.0.0.1:8787")?.command)
+        .toContain(`--model '${model}' --dangerously-skip-permissions`);
+    }
   });
 
   it("emits codex resume as a subcommand (not a --resume flag) for codex-official", () => {
@@ -112,6 +159,23 @@ describe("interactive agent commands", () => {
     const codex = interactiveAgent("codex-official", "http://127.0.0.1:8787", "default", "a'b");
     // ps() doubles single quotes → 'a''b' inside the single-quoted arg.
     expect(codex?.command).toContain("resume 'a''b'");
+  });
+
+  it("uses extensionless native launchers and POSIX flags for bash/zsh", () => {
+    setInteractiveLauncherDir("/tmp/coterm's agent-launchers", "posix");
+    try {
+      const claude = interactiveAgent("claude-official", "http://127.0.0.1:8787", "opus");
+      expect(claude?.command).toContain("'/tmp/coterm'\\''s agent-launchers/claude-official'");
+      expect(claude?.command).toContain("--model 'opus'");
+      expect(claude?.command).toMatch(/--session-id '[0-9a-f-]+'/);
+      expect(claude?.command).not.toContain(".ps1");
+
+      const codex = interactiveAgent("codex-official", "http://127.0.0.1:8787", "default", "a'b");
+      expect(codex?.command).toContain("/codex-official' --resume 'a'\\''b'");
+      expect(codex?.command).not.toContain("$env:");
+    } finally {
+      setInteractiveLauncherDir(null);
+    }
   });
 
   it("canResumeProfile mirrors the profiles interactiveAgent can actually resume", () => {

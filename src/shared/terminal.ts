@@ -37,7 +37,8 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
   // A title made only of spinner glyphs yields "" — still a placeholder (it
   // carries no information), which is why the empty case is true here rather
   // than false.
-  return bare === "" || bare === "claudecode" || bare === "claude" || bare === "claude.cmd" || bare === "claude.exe";
+  return bare === "" || bare === "claudecode" || bare === "claude" || bare === "claude.cmd" || bare === "claude.exe"
+    || bare === "agy" || bare === "agy.cmd" || bare === "agy.exe" || bare === "antigravity";
 }
 
 // Spinner/marker glyphs the CLIs prepend to the OSC title while a task runs
@@ -140,7 +141,7 @@ export function cleanSessionTitle(title: string | null | undefined): string | nu
   return isJunkSessionTitle(stripped) ? null : stripped;
 }
 
-/** Leaf segment of a cwd ("D:\workspace\sync_party" → "sync_party"). */
+/** Leaf segment of a cwd ("C:\projects\my-app" → "my-app"). */
 export function cwdBasename(cwd: string | null | undefined): string | null {
   if (!cwd) return null;
   return cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || null;

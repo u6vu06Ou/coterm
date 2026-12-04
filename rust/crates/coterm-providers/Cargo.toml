@@ -1,0 +1,38 @@
+[package]
+name = "coterm-providers"
+description = "Coding-agent provider subprocess adapters for Coterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+coterm-contracts = { path = "../coterm-contracts" }
+coterm-core = { path = "../coterm-core" }
+coterm-security = { path = "../coterm-security" }
+coterm-storage = { path = "../coterm-storage" }
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ryu-js = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "preserve_order"] }
+tokio.workspace = true
+tracing.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rusqlite = "0.37"
+tempfile = "3"
+
+[lints]
+workspace = true

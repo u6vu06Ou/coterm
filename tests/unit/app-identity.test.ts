@@ -2,8 +2,8 @@
 // resource (appId, productName, userData/SQLite/settings/browser profile/
 // token/config dir, Agent API + web default port) differently from stable,
 // while stable keeps the exact legacy v1.4.11 values so the live install is
-// untouched. package.json's channel (beta train vs stable) must match its
-// dist script's builder config.
+// untouched. package.json's channel selection and Tauri overlays must preserve
+// the same side-by-side identity after the Electron builder is retired.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import {
   resolveAppIdentity,
 } from "../../src/main/core/app-identity";
 import { readStoredWebConfig, readWebConfig } from "../../src/main/web/web-config";
+import { resolveDistChannel } from "../../scripts/tauri-dist";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const APPDATA = "C:\\Users\\Example\\AppData\\Roaming";
@@ -35,28 +36,35 @@ function channelPaths(dirName: string): Record<string, string> {
 }
 
 describe("app identity channels (Phase 0C side-by-side Beta)", () => {
-  it("package.json dist script matches the version's channel (beta train vs stable)", () => {
+  it("package.json dist entry resolves the version's channel through Tauri", () => {
     const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
       version: string;
       scripts: Record<string, string>;
-      build: { appId: string; productName: string };
     };
-    // The default `dist` script must build the channel the version implies:
-    // 1.5.0-beta.N -> beta builder config; plain 1.5.0 -> stable config.
-    // Pinned to the train pattern (not an exact N) so collision-guard bumps
-    // don't fail the public dist build.
     expect(pkg.version).toMatch(/^1\.5\.\d+(-beta\.\d+)?$/);
-    const isBetaTrain = pkg.version.includes("-");
-    if (isBetaTrain) {
-      expect(pkg.scripts.dist).toContain("electron-builder.beta.json");
-    } else {
-      expect(pkg.scripts.dist).not.toContain("electron-builder.beta.json");
-    }
-    expect(pkg.scripts["dist:beta"]).toContain("electron-builder.beta.json");
-    expect(pkg.scripts["dist:stable"]).not.toContain("electron-builder.beta.json");
-    // The default (stable) builder config keeps the legacy identity.
-    expect(pkg.build.appId).toBe("io.coterm.app");
-    expect(pkg.build.productName).toBe("Coterm");
+    expect(pkg.scripts.dist).toBe("npm run build");
+    expect(pkg.scripts.build).toContain("tsx scripts/tauri-dist.ts");
+    expect(pkg.scripts["dist:beta"]).toContain("tsx scripts/tauri-dist.ts beta");
+    expect(pkg.scripts["dist:stable"]).toContain("tsx scripts/tauri-dist.ts stable");
+
+    const stable = JSON.parse(readFileSync(join(repoRoot, "src-tauri/tauri.conf.json"), "utf8")) as {
+      identifier: string;
+      productName: string;
+    };
+    expect(stable.identifier).toBe("io.coterm.app");
+    expect(stable.productName).toBe("Coterm");
+  });
+
+  it("the dist resolver matches native override and prerelease channel semantics", () => {
+    expect(resolveDistChannel("1.5.80-beta.1", "auto", {})).toBe("beta");
+    expect(resolveDistChannel("1.5.80", "auto", {})).toBe("stable");
+    expect(resolveDistChannel("1.5.80", "auto", { COTERM_CHANNEL: " beta " })).toBe("beta");
+    expect(resolveDistChannel("1.5.80-beta.1", "auto", { COTERM_CHANNEL: "stable" })).toBe("stable");
+    expect(resolveDistChannel("1.5.80-beta.1", "auto", { COTERM_CHANNEL: "" })).toBe("stable");
+    expect(resolveDistChannel("1.5.80-beta.1", "auto", { COTERM_CHANNEL: "garbage" })).toBe("stable");
+    expect(resolveDistChannel("1.5.80", "beta", { COTERM_CHANNEL: "stable" })).toBe("beta");
+    expect(resolveDistChannel("1.5.80-beta.1", "stable", { COTERM_CHANNEL: "beta" })).toBe("stable");
+    expect(() => resolveDistChannel("1.5.80", "unknown", {})).toThrow("Unknown Coterm channel");
   });
 
   it("stable keeps the exact legacy v1.4.11 values", () => {
@@ -104,52 +112,34 @@ describe("app identity channels (Phase 0C side-by-side Beta)", () => {
     expect(join(LOCALAPPDATA, beta.configDirName)).not.toBe(join(LOCALAPPDATA, stable.configDirName));
   });
 
-  it("the beta builder config matches the beta identity", () => {
-    const cfg = JSON.parse(readFileSync(join(repoRoot, "electron-builder.beta.json"), "utf8")) as {
-      appId: string;
+  it("the beta Tauri config matches the beta identity", () => {
+    const cfg = JSON.parse(readFileSync(join(repoRoot, "src-tauri/tauri.beta.conf.json"), "utf8")) as {
+      identifier: string;
       productName: string;
-      win: { artifactName: string };
-      nsis: { shortcutName: string };
     };
-    expect(cfg.appId).toBe(BETA_IDENTITY.appId);
+    expect(cfg.identifier).toBe(BETA_IDENTITY.appId);
     expect(cfg.productName).toBe(BETA_IDENTITY.productName);
-    expect(cfg.nsis.shortcutName).toBe(BETA_IDENTITY.productName);
-    expect(cfg.win.artifactName).toBe("Coterm Beta-${version}-Setup.${ext}");
   });
 
-  it("the beta builder config is a full superset of the stable package.json build block", () => {
-    // electron-builder treats --config as a WHOLESALE replacement: the
-    // package.json `build` block is NOT merged in. Every stable key must
-    // therefore be copied into electron-builder.beta.json, with only the
-    // identity fields overridden. A drift here silently ships a Beta
-    // installer without asarUnpack/file excludes/icon/languages/NSIS opts.
-    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
-      build: Record<string, unknown>;
+  it("the beta overlay inherits reviewed shared resources and safe installer defaults", () => {
+    const base = JSON.parse(readFileSync(join(repoRoot, "src-tauri/tauri.conf.json"), "utf8")) as {
+      bundle: { resources: Record<string, string> };
     };
-    const beta = JSON.parse(readFileSync(join(repoRoot, "electron-builder.beta.json"), "utf8")) as Record<
-      string,
-      unknown
-    > & { win: Record<string, unknown>; nsis: Record<string, unknown>; directories: Record<string, unknown> };
-    const overriddenTop = new Set(["appId", "productName"]);
-    for (const [key, value] of Object.entries(pkg.build)) {
-      if (overriddenTop.has(key)) continue;
-      if (typeof value === "object" && value !== null && !Array.isArray(value)) continue; // nested checked below
-      expect(beta[key], `build.${key}`).toEqual(value);
-    }
-    for (const [key, value] of Object.entries(pkg.build["directories"] as Record<string, unknown>)) {
-      expect(beta.directories[key], `directories.${key}`).toEqual(value);
-    }
-    const overriddenWin = new Set(["artifactName"]);
-    for (const [key, value] of Object.entries(pkg.build["win"] as Record<string, unknown>)) {
-      if (overriddenWin.has(key)) continue;
-      expect(beta.win[key], `win.${key}`).toEqual(value);
-    }
-    for (const [key, value] of Object.entries(pkg.build["nsis"] as Record<string, unknown>)) {
-      expect(beta.nsis[key], `nsis.${key}`).toEqual(value);
-    }
-    // Identity overrides actually happened — never a re-labeled stable build.
-    expect(beta["appId"]).toBe(BETA_IDENTITY.appId);
-    expect(beta["productName"]).toBe(BETA_IDENTITY.productName);
+    const windows = JSON.parse(readFileSync(join(repoRoot, "src-tauri/tauri.windows.conf.json"), "utf8")) as {
+      bundle: { windows: { nsis: Record<string, unknown> } };
+    };
+    const beta = JSON.parse(readFileSync(join(repoRoot, "src-tauri/tauri.beta.conf.json"), "utf8")) as {
+      identifier: string;
+      productName: string;
+      bundle?: Record<string, unknown>;
+    };
+
+    expect(Object.keys(base.bundle.resources).length).toBeGreaterThan(0);
+    expect(beta.bundle).toBeUndefined();
+    expect(windows.bundle.windows.nsis.installMode).toBe("currentUser");
+    expect(windows.bundle.windows.nsis.installerHooks).toBeUndefined();
+    expect(beta.identifier).toBe(BETA_IDENTITY.appId);
+    expect(beta.productName).toBe(BETA_IDENTITY.productName);
   });
 
   it("web config honors the channel default port and keeps env override", () => {

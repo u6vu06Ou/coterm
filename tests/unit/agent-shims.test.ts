@@ -131,7 +131,7 @@ describe("agent launcher shims", () => {
 
   it("buildAgentLaunchCommand shrinks to a shim call once shims exist", () => {
     const command = buildAgentLaunchCommand("claude-local-main", "D:\\proj", null, null);
-    expect(command).toContain("agent-launchers\\claude-local-main.ps1'");
+    expect(command).toContain(`${join("agent-launchers", "claude-local-main.ps1")}'`);
     expect(command).not.toContain("ANTHROPIC_BASE_URL=");
     const resumed = buildAgentLaunchCommand("codex-local-main", "D:\\proj", null, "11111111-2222-3333-4444-555555555555");
     expect(resumed).toContain("-Resume '11111111-2222-3333-4444-555555555555'");
@@ -177,20 +177,20 @@ describe("agent launcher shims", () => {
 
 describe("pruneTempLauncherEntries (private #62)", () => {
   it("drops e2e temp launcher dirs, keeps everything else", () => {
-    const root = "C:\\Users\\User\\AppData\\Local\\Temp";
+    const root = "C:\\Users\\alice\\AppData\\Local\\Temp";
     const entries = [
       "C:\\Windows\\System32",
-      "C:\\Users\\User\\AppData\\Roaming\\npm",
+      "C:\\Users\\alice\\AppData\\Roaming\\npm",
       `${root}\\coterm-action-vy2ybg\\agent-launchers`,
       `${root}\\ai-terminal-packaged-e2e-7te8LU\\agent-launchers`,
-      "C:\\Users\\User\\AppData\\Roaming\\Coterm\\agent-launchers",
+      "C:\\Users\\alice\\AppData\\Roaming\\Coterm\\agent-launchers",
       `${root}\\other-tool-cache`,
     ];
     const pruned = pruneTempLauncherEntries(entries, root);
     expect(pruned).toEqual([
       "C:\\Windows\\System32",
-      "C:\\Users\\User\\AppData\\Roaming\\npm",
-      "C:\\Users\\User\\AppData\\Roaming\\Coterm\\agent-launchers",
+      "C:\\Users\\alice\\AppData\\Roaming\\npm",
+      "C:\\Users\\alice\\AppData\\Roaming\\Coterm\\agent-launchers",
       `${root}\\other-tool-cache`,
     ]);
   });

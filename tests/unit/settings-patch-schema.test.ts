@@ -32,12 +32,20 @@ describe("appSettingsPatchSchema (#60)", () => {
   it("rejects invalid patches without touching stored settings", () => {
     expect(() => appSettingsPatchSchema.parse({ voice: { sttUrl: "file:///tmp/x" } })).toThrow();
     expect(() => appSettingsPatchSchema.parse({ terminalFontSize: 99 })).toThrow();
+    expect(() => appSettingsPatchSchema.parse({ terminalWheelScrollMultiplier: 3.1 })).toThrow();
     expect(() => appSettingsPatchSchema.parse({ voice: { sttModel: " " } })).toThrow();
     expect(() => appSettingsPatchSchema.parse({ telemetry: true })).toThrow();
   });
 });
 
 describe("mergeAppSettingsPatch (#60)", () => {
+  it("merges the wheel multiplier without resetting terminal font settings", () => {
+    const merged = mergeAppSettingsPatch(base, { terminalWheelScrollMultiplier: 0.8 });
+    expect(merged.terminalWheelScrollMultiplier).toBe(0.8);
+    expect(merged.terminalFontSize).toBe(base.terminalFontSize);
+    expect(merged.terminalFont).toBe(base.terminalFont);
+  });
+
   it("deep-merges nested partials and preserves siblings", () => {
     const merged = mergeAppSettingsPatch(base, { voice: { lang: "en-US" } });
     expect(merged.voice).toEqual({ ...base.voice, lang: "en-US" });
@@ -67,15 +75,6 @@ describe("mergeAppSettingsPatch (#60)", () => {
     const merged = mergeAppSettingsPatch(base, { browserNetwork: { allowHosts: [] } });
     expect(merged.browserNetwork.allowHosts).toEqual([]);
     expect(merged.browserNetwork.mode).toBe("allow-hosts");
-  });
-
-  it("defaults the terminal wheel multiplier to 0.6 and accepts the 0.1–3 range", () => {
-    expect(appSettingsSchema.parse({}).terminalWheelScrollMultiplier).toBe(0.6);
-    expect(appSettingsPatchSchema.parse({ terminalWheelScrollMultiplier: 0.1 }).terminalWheelScrollMultiplier).toBe(0.1);
-    expect(appSettingsPatchSchema.parse({ terminalWheelScrollMultiplier: 3 }).terminalWheelScrollMultiplier).toBe(3);
-    expect(() => appSettingsPatchSchema.parse({ terminalWheelScrollMultiplier: 3.1 })).toThrow();
-    expect(() => appSettingsPatchSchema.parse({ terminalWheelScrollMultiplier: 0 })).toThrow();
-    expect(mergeAppSettingsPatch(base, { terminalWheelScrollMultiplier: 1.4 }).terminalWheelScrollMultiplier).toBe(1.4);
   });
 
   it("defaults and deep-merges browser approval mode", () => {

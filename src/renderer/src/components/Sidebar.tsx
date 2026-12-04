@@ -45,6 +45,7 @@ import { canApplySearchGeneration } from "./search-generation";
 import { formatAppVersionLabel } from "./app-version-label";
 import { shouldDeferGlobalShortcut } from "./global-shortcut-guard";
 import { readSidebarViewMode, writeSidebarViewMode, type SidebarViewMode } from "./sidebar-view-mode";
+import { RemoteMachinesSection } from "../remote/RemoteMachinesSection";
 
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }): React.JSX.Element {
   const {
@@ -667,6 +668,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
                         setPickerState({
                           paneId: layout.selectedTerminalId,
                           projectId: project.id,
+                          localOnly: true,
                           ...(settings ? { preselect: settings.defaultProvider } : {}),
                         });
                       });
@@ -921,6 +923,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
           </button>
         )}
       </div>
+      <RemoteMachinesSection />
       {/* Usage meters moved out of the top bar: a compact stack at the sidebar
           foot, next to the 本次產出/CPU area. The collapsed rail hides them by
           design (this whole block is the expanded branch). */}

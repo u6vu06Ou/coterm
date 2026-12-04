@@ -1,43 +1,11 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Check as CheckIcon, Copy as CopyIcon } from "lucide-react";
-import type { TerminalAskUserQuestionCard, TerminalTranscriptMessage } from "@shared/types";
+import type { TerminalTranscriptMessage } from "@shared/types";
+import { cleanReadingCopy } from "@shared/value";
 import { MarkdownContent } from "../MarkdownContent";
 import { readerMessageLabel } from "./terminal-reader-state";
 import { copyTextToClipboard } from "./clipboard";
-
-function AskUserQuestionContent({ card }: { card: TerminalAskUserQuestionCard }): React.JSX.Element {
-  return (
-    <div className="terminal-reader-question-card" data-answered={card.answers !== null ? "true" : "false"}>
-      <p className="terminal-reader-question-status" role="status">
-        {card.answers === null ? "等待你的回答" : "已回答"}
-      </p>
-      {card.questions.map((question, index) => (
-        <section className="terminal-reader-question" key={`${index}-${question.question}`}>
-          <div className="terminal-reader-question-header">
-            <strong>{question.header || `問題 ${index + 1}`}</strong>
-            {question.multiSelect && <span>可多選</span>}
-          </div>
-          <p className="terminal-reader-question-prompt">{question.question}</p>
-          {question.options.length > 0 && (
-            <ul className="terminal-reader-question-options">
-              {question.options.map((option) => (
-                <li key={option.label}>
-                  <span className="terminal-reader-question-option-label">{option.label}</span>
-                  {option.description && <span className="terminal-reader-question-option-description">{option.description}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {card.answers !== null && (
-            <p className="terminal-reader-question-answer">
-              你的回答：{card.answers[question.question] ?? "未提供"}
-            </p>
-          )}
-        </section>
-      ))}
-    </div>
-  );
-}
+import { replaceReadingSelectionText } from "./reading-copy";
 
 // One message row, memoized: the reader refetches the transcript while it is
 // open, and mergeTranscriptMessages keeps unchanged messages reference-stable,
@@ -83,13 +51,7 @@ const ReaderMessageRow = memo(function ReaderMessageRow({
           {feedback ? (feedback === "ok" ? <CheckIcon size={14} aria-hidden /> : <span className="terminal-reader-copy-message-failed">複製失敗</span>) : <CopyIcon size={14} aria-hidden />}
         </button>
       </div>
-      {message.askUserQuestion ? (
-        <AskUserQuestionContent card={message.askUserQuestion} />
-      ) : message.role === "assistant" ? (
-        <MarkdownContent className="terminal-reader-message-text final-answer" markdown={message.text} />
-      ) : (
-        <p className="terminal-reader-message-text">{message.text}</p>
-      )}
+      {message.role === "assistant" ? <MarkdownContent className="terminal-reader-message-text final-answer" markdown={message.text} enableCodeCopy /> : <p className="terminal-reader-message-text">{message.text}</p>}
     </article>
   );
 });
@@ -103,8 +65,8 @@ export function ConversationReader({ messages, emptyLabel, highlightLastAssistan
   }, []);
 
   const copyMessage = useCallback((message: TerminalTranscriptMessage, key: string): void => {
-    // Copies the message's original markdown source (message.text).
-    void copyTextToClipboard(message.text).then((ok) => {
+    // Copies clean original markdown source (message.text), not highlighted DOM.
+    void copyTextToClipboard(cleanReadingCopy(message.text)).then((ok) => {
       setCopyFeedback(ok ? { key, kind: "ok" } : { key, kind: "error" });
       if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
       copyFeedbackTimerRef.current = window.setTimeout(() => setCopyFeedback(null), 1500);
@@ -112,6 +74,12 @@ export function ConversationReader({ messages, emptyLabel, highlightLastAssistan
   }, []);
 
   if (messages.length === 0) return <p className="terminal-reader-empty">{emptyLabel}</p>;
+  const handleSelectionCopy = (event: React.ClipboardEvent<HTMLDivElement>): void => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    if (!event.currentTarget.contains(selection.anchorNode) || !event.currentTarget.contains(selection.focusNode)) return;
+    replaceReadingSelectionText(event, selection.toString());
+  };
   // Newest assistant message index — jump target for the done-flash highlight.
   let lastAssistantIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -120,10 +88,18 @@ export function ConversationReader({ messages, emptyLabel, highlightLastAssistan
       break;
     }
   }
+  // Row keys must be unique: with a repeated key React keeps the old row in
+  // the DOM and never removes it, so stale rows pile up at the bottom and can
+  // hide the newest reply until the view is re-mounted (2026-11-30). Ids are
+  // unique from the transcript reader; this guards older servers and future
+  // providers.
+  const seenKeys = new Set<string>();
   return (
-    <div className="terminal-reader-conversation">
+    <div className="terminal-reader-conversation" onCopy={handleSelectionCopy}>
       {messages.map((message, index) => {
-        const messageKey = message.id ?? `${message.timestamp ?? "message"}-${index}`;
+        let messageKey = message.id ?? `${message.timestamp ?? "message"}-${index}`;
+        if (seenKeys.has(messageKey)) messageKey = `${messageKey}#${index}`;
+        seenKeys.add(messageKey);
         // User messages anchor the turn rail's quick-jump ticks.
         const isNewestAssistant = highlightLastAssistant && index === lastAssistantIndex && message.role === "assistant";
         return (

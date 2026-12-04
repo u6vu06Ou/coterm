@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../node_modules/@livekit/rtc-ffi-bindings-win32-x64-msvc": "live-voice/node_modules/@livekit/rtc-ffi-bindings-win32-x64-msvc"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

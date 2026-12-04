@@ -74,7 +74,7 @@ export const WEB_URL_REGEX = new RegExp(
   "gi",
 );
 
-// Extension-less absolute Windows path (a DIRECTORY like D:\workspace\app, or
+// Extension-less absolute Windows path (a DIRECTORY like C:\projects\app, or
 // a file with no dot). Confident by shape: drive letter + separator +
 // ASCII-only segments. CJK text and punctuation abutting either end stop the
 // match (「D:\a\b」，分支 links only D:\a\b). The lookbehind keeps the drive

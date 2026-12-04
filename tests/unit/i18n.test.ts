@@ -27,6 +27,9 @@ describe("typed i18n foundation", () => {
     expect(appSettingsSchema.parse({}).terminalFontSize).toBe(16);
     expect(appSettingsSchema.parse({ terminalFontSize: 48 }).terminalFontSize).toBe(48);
     expect(() => appSettingsSchema.parse({ terminalFontSize: 49 })).toThrow();
+    expect(appSettingsSchema.parse({}).terminalWheelScrollMultiplier).toBe(0.6);
+    expect(appSettingsSchema.parse({ terminalWheelScrollMultiplier: 1.2 }).terminalWheelScrollMultiplier).toBe(1.2);
+    expect(() => appSettingsSchema.parse({ terminalWheelScrollMultiplier: 0 })).toThrow();
     expect(appSettingsSchema.parse({ locale: "en-US" }).locale).toBe("en-US");
     expect(() => appSettingsSchema.parse({ locale: "fr-FR" })).toThrow();
   });

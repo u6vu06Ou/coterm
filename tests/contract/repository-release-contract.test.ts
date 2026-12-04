@@ -32,8 +32,7 @@ describe("repository release contract", () => {
       const captureVersion = shipScript.indexOf("REM capture version");
       for (const gate of [
         "call npm run ci:quality",
-        "call npm run test:ui:total:strict",
-        "call npm run ci:bdd",
+        "call npm run test:e2e",
         "call npm run test:packaged",
       ]) {
         expect(shipScript.indexOf(gate)).toBeGreaterThanOrEqual(0);
@@ -47,11 +46,17 @@ describe("repository release contract", () => {
     expect(read(".node-version").trim()).toBe("24");
     expect(packageJson.engines?.node).toBe("24.x");
     expect(packageLock.packages[""]?.engines?.node).toBe("24.x");
-    for (const job of ["quality", "bdd-electron", "packaged-smoke"]) {
-      expect(workflow).toMatch(new RegExp(`  ${job}:`));
-    }
-    expect(workflow.match(/node-version-file:\s+\.node-version/g)).toHaveLength(3);
+    expect(workflow).toMatch(/\s{2}quality:/);
+    expect(workflow.match(/node-version-file:\s+\.node-version/g)).toHaveLength(1);
     expect(workflow).not.toMatch(/node-version:\s+(?:22|24)/);
+
+    const native = read(".github/workflows/rust-port.yml");
+    expect(native).toMatch(/\s{2}test-and-build:/);
+    expect(native).toContain("os: [ubuntu-latest, windows-latest]");
+    expect(native).toContain("cargo test --workspace --all-features --locked");
+    expect(native).toContain("npm run tauri:build");
+    expect(native).toContain("bash scripts/check-rust-cutover.sh");
+    expect(native.match(/node-version-file:\s+\.node-version/g)).toHaveLength(1);
   });
 
   it("keeps package and lockfile root versions aligned", () => {
@@ -84,19 +89,15 @@ describe("repository release contract", () => {
     expect(coverage).toMatch(/branches:\s*56/);
   });
 
-  it("keeps the strict UI release gate as a truthful unresolved-debt ratchet", () => {
-    expect(packageJson.scripts["test:ui:total:strict"]).toContain("--strict");
-    expect(packageJson.scripts["test:ui:total:strict"]).toContain("--baseline");
-    expect(packageJson.scripts["test:ui:total:complete"]).toBe(
-      "tsx scripts/run-ui-total.ts --strict",
+  it("keeps native acceptance and cutover gates wired without Electron launchers", () => {
+    expect(packageJson.scripts["test:e2e"]).toBe("npm run test:tauri:e2e");
+    expect(packageJson.scripts["test:packaged"]).toBe(
+      "npm run tauri:build:linux && bash scripts/smoke-linux-package.sh",
     );
-    const baseline = JSON.parse(read("tests/fixtures/ui-total-release-baseline.json")) as {
-      schemaVersion: number;
-      unresolved: { BLOCKED: string[]; NOT_COVERED: string[] };
-    };
-    expect(baseline.schemaVersion).toBe(1);
-    expect(baseline.unresolved.BLOCKED.length).toBeGreaterThan(0);
-    expect(baseline.unresolved.NOT_COVERED.length).toBeGreaterThan(0);
-    expect(read("scripts/run-ui-total.ts")).toContain("unexpectedUnresolved");
+    for (const retired of ["test:bdd", "test:ui:total", "ci:bdd", "browser:mcp"]) {
+      expect(packageJson.scripts).not.toHaveProperty(retired);
+    }
+    expect(read("scripts/check-rust-cutover.sh")).toContain("PASS: Rust/Tauri cutover verified");
+    expect(read("docs/rust-port/CUTOVER.md")).toContain("第二個帳本寫入者");
   });
 });

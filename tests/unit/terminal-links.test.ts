@@ -64,8 +64,8 @@ describe("terminal path links (C2)", () => {
   it("matches bare absolute paths containing spaces (project root has a space)", () => {
     expect(findTerminalPaths("wrote D:\\Coterm\\out.png done").map((m) => m.path))
       .toEqual(["D:\\Coterm\\out.png"]);
-    expect(findTerminalPaths("see C:\\Users\\User\\my notes.txt here").map((m) => m.path))
-      .toEqual(["C:\\Users\\User\\my notes.txt"]);
+    expect(findTerminalPaths("see C:\\Users\\alice\\my notes.txt here").map((m) => m.path))
+      .toEqual(["C:\\Users\\alice\\my notes.txt"]);
   });
 
   it("does not let a space-containing path bleed into trailing prose", () => {
@@ -743,23 +743,23 @@ describe("findTerminalLinks (unified URL + path scan)", () => {
     // Ink hard wrap: the rows are NOT isWrapped; TerminalDock's logical-line
     // walk marks them continues:true once rowHardWrapsInto fires, so the
     // matcher sees the joined text. Full-width colon ： separates the prefix.
-    const first = "網站新入口：D:\\workspace\\trade\\MY_RESEARCH\\research\\strategy_observatory_20261021\\OBSE";
+    const first = "網站新入口：C:\\projects\\demo\\reports\\output_20261021\\REPO";
     const rows: TerminalLogicalRow[] = [
-      { cells: [...wideCells("網"), ...wideCells("站"), ...wideCells("新"), ...wideCells("入"), ...wideCells("口"), ...wideCells("："), ...narrowCells("D:\\workspace\\trade\\MY_RESEARCH\\research\\strategy_observatory_20261021\\OBSE")], row: 0, continues: true },
-      { cells: narrowCells("RVATORY_20261022.html"), row: 1, continues: false },
+      { cells: [...wideCells("網"), ...wideCells("站"), ...wideCells("新"), ...wideCells("入"), ...wideCells("口"), ...wideCells("："), ...narrowCells("C:\\projects\\demo\\reports\\output_20261021\\REPO")], row: 0, continues: true },
+      { cells: narrowCells("RT_20261022.html"), row: 1, continues: false },
     ];
     const map = multiRowTextAndColumnMap(rows);
-    expect(map.text).toBe(`${first}RVATORY_20261022.html`);
+    expect(map.text).toBe(`${first}RT_20261022.html`);
     const links = findTerminalLinks(map.text);
     expect(links).toHaveLength(1);
     expect(links[0]!.kind).toBe("path");
-    expect(links[0]!.path).toBe("D:\\workspace\\trade\\MY_RESEARCH\\research\\strategy_observatory_20261021\\OBSERVATORY_20261022.html");
+    expect(links[0]!.path).toBe("C:\\projects\\demo\\reports\\output_20261021\\REPORT_20261022.html");
     // The range spans both buffer rows so xterm underlines & click-tests both.
     const range = multiRowLinkRangeForMatch(map, links[0]!.index, links[0]!.length);
     expect(range.start.y).toBe(1);
     expect(range.end.y).toBe(2);
     expect(range.start.x).toBe(13); // 6 wide chars = 12 columns, path starts col 13 (1-based)
-    expect(range.end.x).toBe("RVATORY_20261022.html".length);
+    expect(range.end.x).toBe("RT_20261022.html".length);
   });
 
   it("detects a hard-wrapped URL across rows and kinds it url", () => {

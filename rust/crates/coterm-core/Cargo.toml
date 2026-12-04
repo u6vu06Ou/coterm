@@ -1,0 +1,48 @@
+[package]
+name = "coterm-core"
+description = "Application coordination services for Coterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+calamine = { version = "0.38", features = ["dates"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+coterm-contracts = { path = "../coterm-contracts" }
+coterm-security = { path = "../coterm-security" }
+coterm-ssf = { path = "../coterm-ssf" }
+coterm-storage = { path = "../coterm-storage" }
+csv = "1"
+fancy-regex = "0.14"
+home = "0.5"
+quick-xml = "0.42"
+rand = "0.8"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+coterm-providers = { path = "../coterm-providers" }
+coterm-terminal = { path = "../coterm-terminal" }
+log = "0.4"
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

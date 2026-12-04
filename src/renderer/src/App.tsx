@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import { TerminalDock } from "./components/TerminalDock";
+import { TerminalWorkspace } from "./remote/TerminalWorkspace";
 import { ExplorerPanel } from "./components/ExplorerPanel";
 import { ArtifactRail } from "./components/ArtifactRail";
 import { CheckpointRail } from "./components/CheckpointRail";
@@ -12,7 +12,10 @@ import { LLMPickerDialog } from "./components/LLMPickerDialog";
 import { WorktreeManagerDialog } from "./components/WorktreeManagerDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { MobileCommandComposer } from "./components/mobile/MobileCommandComposer";
+import { mobileInputController } from "./components/mobile/mobile-input-controller";
+import { readMobileInputMode } from "./components/mobile/mobile-input-mode";
 import { BrowserApprovalDialog } from "./components/BrowserApprovalDialog";
+import { useRemoteStore } from "./remote/store";
 import { useAppStore } from "./store/app-store";
 import { resolveTerminalTheme } from "./components/terminal-themes";
 import {
@@ -121,6 +124,20 @@ function AppShell(): React.JSX.Element {
     narrow.addEventListener("change", closeOnNarrow);
     return () => narrow.removeEventListener("change", closeOnNarrow);
   }, []);
+
+  // Opening a remote pane is an explicit request to work on that machine. On a
+  // phone, put its composer on screen immediately instead of requiring a second
+  // tap in the small, otherwise undiscoverable bottom-strip gesture zone. The
+  // controller keeps the draft keyed by the remote tab key, so switching local
+  // and remote panes cannot redirect text into a local PTY.
+  useEffect(() => useRemoteStore.subscribe((state, previous) => {
+    if (state.selectedKey === previous.selectedKey
+      || !state.selectedKey
+      || !window.matchMedia(MOBILE_LAYOUT_QUERY).matches
+      || readMobileInputMode() !== "composer") return;
+    setSidebarOpen(false);
+    mobileInputController.open({ terminalId: state.selectedKey, reason: "toolbar" });
+  }), []);
 
   // #55 mobile signal for hand-mirrored CSS overlays (artifact preview): raw
   // media queries alone cannot be trusted on desktop — a snapped-narrow window
@@ -416,7 +433,7 @@ function AppShell(): React.JSX.Element {
         }}
       >
         <TopBar />
-        <TerminalDock />
+        <TerminalWorkspace />
       </section>
       <ArtifactRail />
       <CheckpointRail />

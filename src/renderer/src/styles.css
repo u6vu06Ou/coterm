@@ -1744,14 +1744,19 @@ kbd {
   justify-content: flex-start;
   gap: 7px;
   padding-inline: 11px;
+  overflow: hidden;
   background: var(--surface-2);
   font-family: "Cascadia Code Variable", "Cascadia Mono", Consolas, monospace;
 }
 
 .mobile-menu-pty-label {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   font-size: 20px;
   line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Recap ticker: lives in the blank space of the mobile PTY switcher button.
@@ -2300,7 +2305,8 @@ select option:disabled { color: #6b7280; }
    the composer height (published as --coterm-composer-height). The newest PTY
    rows then scroll ABOVE the composer instead of hiding behind it, and the
    exposed area is still an ordinary scroll container — swipe freely mid-typing. */
-body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
+body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote,
+body[data-coterm-input-owner="mobile-composer"] .remote-machine-pane .xterm-host {
   padding-bottom: var(--coterm-composer-height, 32vh);
   scroll-padding-bottom: var(--coterm-composer-height, 32vh);
 }
@@ -3246,6 +3252,74 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
   border: 0;
   background: transparent;
   color: var(--code-text);
+}
+
+.reading-code-block {
+  position: relative;
+  margin: 0.65em 0;
+}
+
+.final-answer .reading-code-block pre {
+  margin: 0;
+  padding-right: 44px;
+}
+
+.reading-inline-code {
+  display: inline;
+}
+
+.reading-code-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-soft);
+  font: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.reading-inline-code > .reading-code-copy {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  margin-left: 3px;
+  padding: 2px;
+}
+
+.reading-code-block > .reading-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 28px;
+  min-height: 28px;
+  background: var(--code-bg);
+  color: var(--code-text);
+}
+
+.reading-code-copy:hover,
+.reading-code-copy[data-copy-state="ok"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.reading-code-copy[data-copy-state="error"] {
+  border-color: #cf222e;
+  color: #cf222e;
+  font-size: 10px;
+}
+
+.reading-code-copy:disabled {
+  cursor: default;
+  opacity: 0.45;
 }
 
 .final-answer .hljs-comment,
@@ -4638,6 +4712,133 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
   overflow: hidden;
   padding: 6px 8px 3px;
   background: var(--surface-terminal, #000000);
+}
+
+/* U2: every normal-buffer PTY has a browser-like conversation rail. Keep it
+   outside the xterm-owned host and above WebGL without clipping the pane. */
+.terminal-turn-rail {
+  position: absolute;
+  top: 32px;
+  right: 4px;
+  bottom: 8px;
+  width: 18px;
+  z-index: 8;
+  opacity: 0.58;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  transition: opacity 120ms ease;
+}
+.terminal-turn-rail:hover,
+.terminal-turn-rail:focus-within {
+  opacity: 1;
+}
+.terminal-turn-rail.is-alternate {
+  display: none;
+}
+.terminal-turn-rail-thumb {
+  position: absolute;
+  right: 6px;
+  width: 4px;
+  min-height: 12px;
+  border-radius: 4px;
+  background: var(--text-soft, #9aa4b2);
+  pointer-events: none;
+}
+.terminal-turn-rail-dot {
+  position: absolute;
+  right: 0;
+  width: 18px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translateY(-50%);
+  cursor: pointer;
+  z-index: 2;
+}
+.terminal-turn-rail-dot::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--surface-terminal, #111);
+  border-radius: 50%;
+  background: var(--accent, #e3a66a);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #e3a66a) 45%, transparent);
+  transform: translateY(-50%);
+}
+.terminal-turn-rail-dot[data-source="enter"]::after {
+  background: var(--text-soft, #9aa4b2);
+}
+.terminal-turn-rail-preview {
+  position: absolute;
+  top: 50%;
+  right: 22px;
+  display: block;
+  width: max-content;
+  max-width: min(320px, 45vw);
+  padding: 6px 9px;
+  overflow: hidden;
+  border: 1px solid var(--border, #39434f);
+  border-radius: 6px;
+  background: var(--surface-raised, #1d2530);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 30%);
+  color: var(--text, #f4f4f4);
+  font: 12px/1.4 var(--font-ui, sans-serif);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+.terminal-turn-rail-dot:hover .terminal-turn-rail-preview,
+.terminal-turn-rail-dot:focus-visible .terminal-turn-rail-preview {
+  opacity: 1;
+}
+
+/* U4: controls follow real buffer rows rather than conversation-event order.
+   Only the buttons receive pointers, leaving the terminal beneath selectable. */
+.terminal-turn-copy-layer {
+  position: absolute;
+  inset: 32px 28px 8px 0;
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+}
+.terminal-turn-copy-layer.is-alternate {
+  display: none;
+}
+.terminal-turn-copy {
+  position: absolute;
+  right: 0;
+  min-width: 38px;
+  min-height: 22px;
+  padding: 2px 6px;
+  border: 1px solid var(--border, #39434f);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface-raised, #1d2530) 94%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 24%);
+  color: var(--text-soft, #9aa4b2);
+  font: 10px/1.4 var(--font-ui, sans-serif);
+  opacity: 0.72;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.terminal-turn-copy:hover,
+.terminal-turn-copy:focus-visible,
+.terminal-turn-copy[data-copy-state="ok"] {
+  color: var(--text, #f4f4f4);
+  opacity: 1;
+}
+.terminal-turn-copy[data-copy-state="ok"] {
+  border-color: var(--accent, #e3a66a);
+}
+.terminal-turn-copy[data-copy-state="error"] {
+  color: #ff9aaa;
+  opacity: 1;
 }
 
 /* Occasional one-line PURE BLACK bar at the bottom of a PTY pane: the desktop
@@ -6287,6 +6488,78 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
   padding: 12px;
 }
 
+.llm-machine-picker {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 4px;
+}
+
+.llm-machine-picker-label {
+  flex: 0 0 auto;
+  padding: 9px 4px 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.llm-machine-picker-options {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.llm-machine-option {
+  display: inline-flex;
+  flex: 1 1 150px;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.llm-machine-option > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.llm-machine-option strong,
+.llm-machine-option small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-machine-option strong { font-size: 12px; }
+.llm-machine-option small { color: var(--text-soft); font-size: 10px; }
+.llm-machine-option.active { border-color: var(--accent); background: var(--accent-soft); }
+.llm-machine-option:hover:not(:disabled) { border-color: var(--accent); }
+.llm-machine-option:disabled { opacity: 0.45; cursor: not-allowed; }
+.llm-machine-option:disabled small { color: var(--text-soft); }
+
+.llm-picker-target-progress,
+.llm-picker-target-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.llm-picker-target-progress { color: var(--text-soft); }
+.llm-picker-target-error { color: #f85149; }
+
 .llm-picker-columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -7080,6 +7353,12 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
   .app-shell.terminal-first,
   .app-shell.terminal-first.sidebar-collapsed {
     display: grid;
+    /* Safari may scroll the layout viewport under browser chrome / the
+       keyboard. Follow the visible viewport so the top controls stay on screen. */
+    position: fixed;
+    top: var(--app-visual-viewport-offset-top, 0px);
+    right: 0;
+    left: 0;
     grid-template-columns: minmax(0, 1fr);
     height: var(--app-visual-viewport-height, 100dvh);
   }
@@ -8159,20 +8438,6 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
 .terminal-reader-message-text { margin: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
 .terminal-reader-message-text p:first-child { margin-top: 0; }
 .terminal-reader-message-text p:last-child { margin-bottom: 0; }
-.terminal-reader-question-card { display: grid; gap: 12px; }
-.terminal-reader-question-card[data-answered="false"] { border: 1px solid var(--dock-attention-border, #f0883e); border-radius: 6px; padding: 10px; }
-.terminal-reader-question-status { margin: 0; color: var(--dock-attention-border, #f0883e); font-size: 0.82em; font-weight: 800; }
-.terminal-reader-question-card[data-answered="true"] .terminal-reader-question-status { color: #43d17a; }
-.terminal-reader-question { display: grid; gap: 6px; }
-.terminal-reader-question + .terminal-reader-question { border-top: 1px solid var(--wt-border, rgba(255, 255, 255, 0.14)); padding-top: 10px; }
-.terminal-reader-question-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.85em; }
-.terminal-reader-question-header span { color: var(--text-soft, #9a9a9a); font-size: 0.85em; }
-.terminal-reader-question-prompt { margin: 0; font-weight: 650; white-space: pre-wrap; }
-.terminal-reader-question-options { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.terminal-reader-question-options li { display: grid; gap: 2px; padding: 6px 8px; border-radius: 4px; background: color-mix(in srgb, var(--accent, #4f8cff) 8%, transparent); }
-.terminal-reader-question-option-label { font-weight: 650; }
-.terminal-reader-question-option-description { color: var(--text-soft, #9a9a9a); font-size: 0.88em; white-space: pre-wrap; }
-.terminal-reader-question-answer { margin: 0; padding: 7px 8px; border-left: 3px solid #43d17a; background: color-mix(in srgb, #43d17a 8%, transparent); font-weight: 650; white-space: pre-wrap; }
 .terminal-reader-empty,
 .terminal-reader-status { margin: 0; padding: 20px 8px; color: var(--text-soft, #9a9a9a); text-align: center; }
 
@@ -9192,7 +9457,9 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
 /* 隱藏原生白色標題列（Windows）：頂欄兼任標題列（可拖動），右側讓出縮小/放大/關閉的位置 */
 :root[data-titlebar="1"] .topbar {
   -webkit-app-region: drag;
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px);
+  /* Electron supplies titlebar-area-*; the Tauri host overlay uses the same
+     three 46px native-caption buttons. Reserve their width in both runtimes. */
+  padding-right: calc(max(138px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) + 10px);
 }
 :root[data-titlebar="1"] .topbar button,
 :root[data-titlebar="1"] .topbar input,
@@ -9336,8 +9603,8 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
    single pane is connected (.connected-terminal, solo block below). */
 .topbar-desktop .topbar-switcher { gap: 2px; padding: 4px 0 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; align-items: flex-end; }
 .topbar-desktop .topbar-switcher::-webkit-scrollbar { display: none; }
-/* Tabs shrink to share the bar (down to lamp + number) instead of scrolling
-   the last ones under the right-side buttons on narrower screens. */
+/* Tabs stay ~174px wide (capped at 220px) and shrink down to 64px (lamp + number)
+   when crowded instead of scrolling the last ones under the right-side buttons. */
 .topbar-desktop .topbar-switcher-btn.topbar-tab { flex: 0 1 174px; min-width: 64px; max-width: 220px; height: 34px; flex-direction: row; padding: 0 12px; color: var(--text-soft); }
 .topbar-desktop .topbar-tab .topbar-tab-row1 { width: 100%; gap: 8px; font-size: 13px; line-height: 18px; }
 /* Summary text (2026-10-17): 13px/600, dedicated tokens so it reads ≥7:1 when
@@ -9455,4 +9722,289 @@ body[data-coterm-input-owner="mobile-composer"] .xterm-host-remote {
   .connected-terminal .topbar-tab.active .topbar-tab-cwd { display: none; }
   .connected-terminal .topbar-tab.active .topbar-tab-row2 { display: none; }
   .connected-terminal .topbar-desktop .topbar-switcher-btn.topbar-tab.active { background: color-mix(in srgb, var(--wt-surface, var(--surface-terminal)) 88%, #ffffff 12%); box-shadow: none; border: 3px solid color-mix(in srgb, var(--text) 28%, var(--wt-surface, var(--surface-terminal))); border-bottom-width: 0; }
+}
+
+/* --- M1 remote machines --------------------------------------------------- */
+.remote-machines {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 230px;
+  overflow: auto;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.remote-machines-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-top: 10px;
+  background: var(--wt-surface, var(--sidebar));
+}
+
+.remote-machines-heading > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-machine-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.remote-machine-list {
+  display: grid;
+  gap: 2px;
+  padding: 0 1px 7px;
+}
+
+.remote-machine-row {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 3px 3px 6px;
+  border-radius: 7px;
+}
+
+.remote-machine-row:hover,
+.remote-machine-row:focus-within {
+  background: color-mix(in srgb, var(--remote-machine-color) 8%, var(--surface-3));
+}
+
+.remote-machine-status {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #737b85;
+}
+
+.remote-machine-status.connected { background: #43d17a; }
+.remote-machine-status.offline { background: #e05d67; }
+.remote-machine-status.connecting {
+  background: #e5ad4e;
+  animation: remote-machine-connecting 1.25s ease-in-out infinite;
+}
+
+@keyframes remote-machine-connecting {
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+.remote-machine-color {
+  width: 3px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background: var(--remote-machine-color);
+}
+
+.remote-machine-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.remote-machine-copy strong,
+.remote-machine-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-machine-copy strong { font-size: 12px; font-weight: 600; }
+.remote-machine-copy small { color: var(--text-muted); font-size: 10px; }
+.remote-machine-copy .remote-machine-reason { white-space: normal; overflow-wrap: anywhere; }
+.remote-machine-row .icon-button { width: 24px; height: 24px; flex: 0 0 auto; }
+.remote-machine-remove { opacity: 0; }
+.remote-machine-row:hover .remote-machine-remove,
+.remote-machine-remove:focus-visible { opacity: 1; }
+.remote-machine-empty,
+.remote-machine-error { margin: 5px 7px; color: var(--text-muted); font-size: 11px; }
+.remote-machine-empty { display: flex; align-items: center; gap: 6px; }
+.remote-machine-error { color: #ff8497; overflow-wrap: anywhere; }
+
+.remote-dialog-backdrop { z-index: 180; }
+.remote-dialog {
+  display: flex;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  flex-direction: column;
+  gap: 13px;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+}
+
+.remote-dialog > header,
+.remote-dialog > footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.remote-dialog > footer { justify-content: flex-end; margin-top: 4px; }
+.remote-dialog > footer button {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-3);
+  color: var(--text);
+}
+.remote-dialog > footer button.primary { border-color: var(--accent); background: var(--accent); color: var(--accent-contrast, #fff); }
+.remote-dialog > footer button.danger { border-color: #c74f61; background: #c74f61; color: #fff; }
+.remote-dialog > footer button:disabled { opacity: 0.5; }
+.remote-dialog-intro,
+.remote-dialog > p { margin: 0; color: var(--text-soft); font-size: 12px; line-height: 1.55; }
+.remote-dialog .remote-dialog-warning { color: #e7b76a; }
+.remote-field { display: grid; gap: 6px; color: var(--text-soft); font-size: 12px; }
+.remote-field > span { color: var(--text); font-weight: 600; }
+.remote-field input {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  outline: 0;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.remote-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.remote-field small { color: var(--text-muted); font-size: 10px; line-height: 1.4; }
+.remote-field .remote-code-input { font: 600 18px/1.4 "Cascadia Code Variable", monospace; letter-spacing: 0.17em; text-transform: uppercase; }
+.remote-dialog-progress,
+.remote-dialog-error { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; }
+.remote-dialog-error { color: #ff8497; overflow-wrap: anywhere; }
+.remote-host-pairing { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-soft); font-size: 12px; }
+.remote-host-pairing strong { color: var(--text); font: 700 26px/1.2 ui-monospace, monospace; letter-spacing: 0.14em; text-align: center; user-select: all; }
+.remote-desktop-dialog { width: min(620px, calc(100vw - 32px)); }
+.remote-desktop-session-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.remote-desktop-session {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.remote-desktop-session-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.remote-desktop-session-copy strong,
+.remote-desktop-session-copy code,
+.remote-desktop-session-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-desktop-session-copy code,
+.remote-desktop-session-copy span { color: var(--text-muted); font-size: 11px; }
+.remote-desktop-session-copy .remote-desktop-session-cwd { color: var(--text-soft); }
+.remote-desktop-session > button { flex: 0 0 auto; min-height: 32px; padding: 5px 12px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: var(--accent-contrast, #fff); }
+.remote-desktop-session > button:disabled { opacity: 0.5; }
+@media (max-width: 520px) {
+  .remote-desktop-session { align-items: stretch; flex-direction: column; }
+}
+.remote-terminal-tabs { flex: 0 1 auto; }
+.remote-terminal-tab {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border-left: 2px solid var(--remote-machine-color);
+}
+.remote-terminal-tab .remote-terminal-select { min-width: 110px; }
+/* Remote tabs live in the same left zone as local tabs: keep them ~174px wide
+   (max 220px) and shrink down to 64px when crowded, matching local tabs. */
+.topbar-desktop .remote-terminal-tab { flex: 0 1 174px; min-width: 64px; max-width: 220px; }
+.remote-tab-machine {
+  max-width: 76px;
+  overflow: hidden;
+  color: var(--remote-machine-color);
+  font-size: 10px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-tab-link-state { color: #e5ad4e; }
+.remote-terminal-tab[data-state="lost"] .remote-terminal-select { opacity: 0.65; }
+.mobile-pty-scroll .remote-terminal-tabs {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.mobile-pty-scroll .remote-terminal-tab { width: 100%; }
+.mobile-pty-scroll .remote-terminal-tab .remote-terminal-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  justify-content: flex-start;
+}
+
+.terminal-workspace-surfaces {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  flex: 1;
+  overflow: hidden;
+}
+.terminal-workspace-surface { display: flex; min-width: 0; min-height: 0; flex: 1; }
+.terminal-workspace-surface.inactive { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.terminal-workspace-surface.remote { z-index: 2; }
+.terminal-workspace-surface > .terminal-dock { width: 100%; }
+.remote-terminal-panes { position: relative; }
+.remote-terminal-slot { min-width: 0; min-height: 0; grid-area: 1 / 1; visibility: hidden; pointer-events: none; }
+.remote-terminal-slot.active { visibility: visible; pointer-events: auto; }
+
+.terminal-first .xterm-pane-frame.remote-machine-pane {
+  border-color: color-mix(in srgb, var(--remote-machine-color) 52%, transparent);
+  background: color-mix(in srgb, var(--remote-machine-color) 3%, var(--wt-surface));
+}
+.xterm-pane-frame > header .remote-pane-machine-badge {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--remote-machine-color);
+  font-size: 10px;
+  font-weight: 700;
+}
+.remote-pane-machine-badge > span { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 2px; background: var(--remote-machine-color); }
+.remote-terminal-banner {
+  position: absolute;
+  top: 29px;
+  right: 12px;
+  left: 12px;
+  z-index: 18;
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid #b48235;
+  border-radius: 7px;
+  background: color-mix(in srgb, #725322 92%, transparent);
+  color: #ffe3a9;
+  font-size: 12px;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.35);
+}
+.remote-terminal-banner.lost { border-color: #a94755; background: color-mix(in srgb, #6d2934 94%, transparent); color: #ffd9df; }
+.remote-terminal-banner button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 5px; background: #fff1; color: inherit; }
+.remote-terminal-banner button:hover { background: #fff2; }
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-machine-status.connecting { animation: none; }
+}
+
+@media (max-width: 520px) {
+  .llm-machine-picker { flex-direction: column; gap: 6px; }
+  .llm-machine-picker-label { padding-top: 0; }
+  .llm-machine-picker-options { width: 100%; }
+  .llm-machine-option { flex-basis: 100%; max-width: none; min-width: 0; min-height: 44px; }
+  .llm-machine-option small { white-space: normal; overflow-wrap: anywhere; }
 }

@@ -1,24 +1,52 @@
 import type { AiTerminalApi } from "@shared/ipc";
+import { createUnsupportedRemoteApi, type RemoteApi } from "@shared/remote";
 
 interface BrowserApiOptions {
   fetch?: typeof globalThis.fetch;
   createSocket?: () => WebSocket;
 }
 
-type LiveType = "event" | "terminalData" | "terminalExit" | "terminalListChanged" | "terminalCommand" | "dockLayout" | "ptyStateChanged" | "attentionChanged" | "usageChanged" | "browserArtifactSaved" | "agentapiWorldChanged" | "profilesChanged";
+type LiveType = "event" | "terminalData" | "terminalExit" | "terminalListChanged" | "terminalGeometry" | "terminalCommand" | "dockLayout" | "ptyStateChanged" | "attentionChanged" | "usageChanged" | "browserArtifactSaved" | "agentapiWorldChanged" | "profilesChanged" | "remoteMachineStatus" | "remoteTerminalOutput" | "remoteTerminalState" | "remoteTerminalOpened";
+
+function createBrowserRemoteApi(
+  fetcher: typeof globalThis.fetch,
+  live: LiveConnection,
+): RemoteApi {
+  const call = <T>(method: string, args: unknown[]): Promise<T> => rpc(fetcher, method, args) as Promise<T>;
+  return {
+    // Deliberately inherit local rejection for add/remove/host pairing. They are
+    // desktop-only even though the pane operations below have authenticated RPC.
+    ...createUnsupportedRemoteApi(),
+    listMachines: () => call("remoteListMachines", []),
+    listTerminals: (machineId) => call("remoteListTerminals", [machineId]),
+    openTerminal: (machineId, size) => call("remoteOpenTerminal", [{ machineId, ...size }]),
+    attachTerminal: (machineId, terminalId) => call("remoteAttachTerminal", [{ machineId, terminalId }]),
+    detachTerminal: (machineId, terminalId) => call("remoteDetachTerminal", [{ machineId, terminalId }]),
+    write: (machineId, terminalId, data) => call("remoteWriteTerminal", [{ machineId, terminalId, data }]),
+    resize: (machineId, terminalId, cols, rows) => call("remoteResizeTerminal", [{ machineId, terminalId, cols, rows }]),
+    closeTerminal: (machineId, terminalId) => call("remoteCloseTerminal", [{ machineId, terminalId }]),
+    onMachineStatus: (callback) => live.on("remoteMachineStatus", callback),
+    onTerminalOutput: (callback) => live.on("remoteTerminalOutput", callback),
+    onTerminalState: (callback) => live.on("remoteTerminalState", callback),
+    onTerminalOpened: (callback) => live.on("remoteTerminalOpened", callback),
+  };
+}
 
 export function createBrowserApi(options: BrowserApiOptions = {}): AiTerminalApi {
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
   const live = new LiveConnection(options.createSocket ?? defaultSocket);
+  const remote = createBrowserRemoteApi(fetcher, live);
   return new Proxy({} as AiTerminalApi, {
     get(_target, property) {
       if (property === "isBrowser") return true;
+      if (property === "remote") return remote;
       // Desktop-only (Electron webUtils); a browser File has no disk path.
-      if (property === "getPathForFile") return undefined;
+      if (property === "getPathForFile" || property === "pickAttachmentFiles") return undefined;
       if (property === "onEvent") return (callback: (value: unknown) => void) => live.on("event", callback);
       if (property === "onTerminalData") return (callback: (value: unknown) => void) => live.on("terminalData", callback);
       if (property === "onTerminalExit") return (callback: (value: unknown) => void) => live.on("terminalExit", callback);
       if (property === "onTerminalListChanged") return (callback: (value: unknown) => void) => live.on("terminalListChanged", callback);
+      if (property === "onTerminalGeometryChanged") return (callback: (value: unknown) => void) => live.on("terminalGeometry", callback);
       if (property === "onTerminalCommand") return (callback: (value: unknown) => void) => live.on("terminalCommand", callback);
       if (property === "onDockLayout") return (callback: (value: unknown) => void) => live.on("dockLayout", callback);
       if (property === "onProfilesChanged") return (callback: (value: unknown) => void) => live.on("profilesChanged", callback);
@@ -32,10 +60,46 @@ export function createBrowserApi(options: BrowserApiOptions = {}): AiTerminalApi
       // output at conflicting column counts and garble every other client's
       // display. Mirrors the mock-api precedent (mock-api.ts:435).
       if (property === "resizeTerminal") return () => Promise.resolve();
+      // Same ownership rule for the authoritative replay: the desktop owns the
+      // PTY grid, and the server never exposed refreshTerminal to the web. The
+      // recovery plan still refreshes the canvas locally; asking the server
+      // only produced an uncaught "Invalid request." on every mobile viewport
+      // change (address bar / keyboard), flooding coterm.log.
+      if (property === "refreshTerminal") return () => Promise.resolve();
+      if (typeof property === "string" && DESKTOP_OPTIONAL_METHODS.has(property)) return undefined;
+      if (typeof property === "string" && DESKTOP_ONLY_METHODS.has(property)) {
+        return () => Promise.reject(new Error(WEB_UNAVAILABLE_MESSAGE));
+      }
       return (...args: unknown[]) => rpc(fetcher, String(property), args);
     },
   });
 }
+
+export const WEB_UNAVAILABLE_MESSAGE = "這個功能只能在桌面版使用。";
+
+/** Optional desktop members callers probe (`api.method?.()`, `if (api.flag)`); leaving them
+ *  undefined skips the call instead of a server round trip that can only fail. */
+export const DESKTOP_OPTIONAL_METHODS: ReadonlySet<string> = new Set(["voiceDiag", "warmVoice", "getVoiceTestWrites", "voiceTestHarness"]);
+
+/** Renderer calls the web server's RPC whitelist (rust/crates/coterm-web/src/rpc.rs)
+ *  does not expose. They fail locally with a readable message instead of a
+ *  server "Invalid request.". tests/unit/browser-api.test.ts keeps this list,
+ *  the whitelist and the renderer's calls in sync. */
+export const DESKTOP_ONLY_METHODS: ReadonlySet<string> = new Set([
+  "createBackup",
+  "restoreBackup",
+  "exportDiagnostics",
+  "exportTerminalHandoff",
+  "getTerminalSessionInfo",
+  "openArtifactExternal",
+  "revealArtifact",
+  "quitApp",
+  "deleteProject",
+  "reorderProjects",
+  "reorderTile",
+  "restoreCheckpointHunk",
+  "transcribeVoice",
+]);
 
 const SLOW_RPC_METHODS = new Set([
   "openTile",

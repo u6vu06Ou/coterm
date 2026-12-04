@@ -113,6 +113,7 @@ import type {
 } from "./types";
 import type { BrowserDocument, BrowserLocator, BrowserPageInfo, BrowserSearchResult, BrowserSessionInfo, BrowserSnapshot, BrowserActionResult } from "./browser-types";
 import type { BrowserSessionCreateInput } from "./browser-schema";
+import type { RemoteApi } from "./remote";
 
 // --- Terminal dashboard entry (aggregated PTY + dock state) -----------------
 // Produced by AppOperations.getTerminalDashboard(); consumed by the renderer
@@ -174,6 +175,7 @@ export const IPC = {
   backupRestore: "backup:restore",
   backupRestoreRelaunch: "backup:restore:relaunch",
   workspacePick: "workspace:pick",
+  workspacePickFiles: "workspace:pick-files",
   workspaceList: "workspace:list",
   workspaceSearch: "workspace:search",
   workspaceRename: "workspace:rename",
@@ -281,6 +283,24 @@ export const IPC = {
   terminalDashboard: "terminal:dashboard",
   terminalLastCommand: "terminal:last-command",
   terminalRefresh: "terminal:refresh",
+  remoteMachinesList: "remote:machines:list",
+  remoteMachineAdd: "remote:machine:add",
+  remoteMachineRemove: "remote:machine:remove",
+  remoteTerminalsList: "remote:terminals:list",
+  remoteTerminalOpen: "remote:terminal:open",
+  remoteTerminalAttach: "remote:terminal:attach",
+  remoteTerminalDetach: "remote:terminal:detach",
+  remoteTerminalWrite: "remote:terminal:write",
+  remoteTerminalResize: "remote:terminal:resize",
+  remoteTerminalClose: "remote:terminal:close",
+  remoteHostStatus: "remote:host:status",
+  remoteHostStart: "remote:host:start",
+  remoteHostStop: "remote:host:stop",
+  remoteHostPair: "remote:host:pair",
+  remoteMachineStatus: "remote:machine-status",
+  remoteTerminalOutput: "remote:terminal-output",
+  remoteTerminalState: "remote:terminal-state",
+  remoteTerminalOpened: "remote:terminal-opened",
   agentLauncherDir: "agent:launcher-dir",
   projectDelete: "project:delete",
   event: "stream:event",
@@ -368,12 +388,15 @@ export const IPC = {
 export const NO_SERVER_CODE = "VOICE_NO_SERVER";
 
 export interface AiTerminalApi {
+  readonly remote: RemoteApi;
   /** True on web/mobile clients (browser-api proxy). Desktop (Electron preload) does not set this. */
   readonly isBrowser?: boolean;
   /** Isolated Playwright-only voice engine seam; never enabled by normal launches. */
   readonly voiceTestHarness?: boolean;
   /** Desktop-only: real on-disk path of a picked/dropped File (Electron webUtils). Browser clients omit it. */
   getPathForFile?(file: File): string;
+  /** Tauri desktop: native multi-file picker returning only paths the user just approved. Empty on cancel. */
+  pickAttachmentFiles?: () => Promise<string[]>;
   /** Desktop-only privacy-safe interaction audit; browser clients may omit it. */
   recordUiAction?(input: UiActionRecordInput): Promise<void>;
   /** Desktop-only renderer→main error sink (coterm.log); browser clients may omit it. Content limits per RendererErrorReportInput. */

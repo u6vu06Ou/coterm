@@ -1,6 +1,6 @@
 // #10 default workspace resolution: never point the picker/onboarding at a
 // path that does not exist (the old draft could carry a stale or hard-coded
-// D:\workspace from another machine). Order: the user's configured
+// project path from another machine). Order: the user's configured
 // defaultWorkspacePath, then existing project workspaces, then OS-level
 // fallbacks (Documents, home). The last fallback is returned even if missing
 // — a dialog defaultPath pointing nowhere is ignored by the OS, never fatal.

@@ -24,7 +24,7 @@
     ]
   },
   "include": [
-    "electron.vite.config.ts",
+    "vite.config.ts",
     "playwright.config.ts",
     "playwright.total.config.ts",
     "vitest.config.ts",

@@ -1,9 +1,9 @@
 ---
 name: coterm-at
-description: Exchange one-line messages with agents running in other Coterm panes via the cot CLI (cot @handle <message>, cot who). Use when coordinated across panes or when a pane line starting with [@handle] arrives.
+description: Exchange messages and read replies from agents in other Coterm panes via the cot CLI (cot @handle [--wait] <message>, cot read @handle, cot name, cot who). Use when coordinating across local or ssh/remote panes or when a pane line starting with [@handle] arrives.
 ---
 
-<!-- coterm-managed: coterm-at v2 -->
+<!-- coterm-managed: coterm-at v3 -->
 
 # Coterm pane mail (@-mentions)
 
@@ -13,10 +13,18 @@ Send from this pane:
 
 ```
 cot @codex-2 tests green, your turn to review
+cot @linux-vm --wait --timeout 60 investigate and send me the result
+cot read @linux-vm
 cot who
 ```
 
-`cot who` lists open panes: handle, profile, state, cwd.
+`cot who` lists open panes: handle, profile, state, cwd. A Claude Code TUI in an
+ssh pane is detected automatically. `cot read` prints its visible screen, which
+is how you read a reply when the remote machine has no `cot`. `--wait` sends,
+requires a new turn to run and become idle after send (default 120s,
+`--timeout` 1–300s), then prints only the new/changed reply screen lines.
+`cot name <terminalId> <handle>` manually names any pane if detection did not
+find it; use `cot who` to identify its handle afterward.
 
 Rules:
 
@@ -26,4 +34,4 @@ Rules:
 - Mail lands even while the target pane is mid-turn — the agent queues it and reads it at its next step. It is held only while the target shows an approval prompt or a menu.
 - Mail that arrives while you are busy shows up as a queued user line starting with `[@handle]`; while you are idle it arrives as the next user turn.
 - If you get "pair paused" or "rate limit", STOP mailing that pane and keep working locally.
-- `cot` prints one short line (e.g. `sent -> @codex-2`, `queued -> @codex-2`; queued means the target is showing an approval or menu). Exit code 2 = not sent; the stderr line says why.
+- `cot` without `--wait`/`read` prints one short line (e.g. `sent -> @codex-2`, `queued -> @codex-2`; queued means the target is showing an approval or menu). Wait prints the new reply; read prints the current visible screen. Exit code 2 = not sent; the output line says why.
